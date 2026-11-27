@@ -61,12 +61,18 @@ that neither ticket's behaviour was dropped or changed. This can take a few minu
   - `stopped`: it could not be finished. `reason` says why and what to do. `conflicts` lists the
     files the resolve agent could not resolve.
   - `waiting`: above a stopped ticket. It is published when that ticket is fixed.
+- `built`: the file recording each built ticket's commit. `commands` push exactly those commits.
+
+A build holds only while its tickets stay as built. Any change in a ticket worktree after
+`stack build` (rebase, amend, fix, an edited lower branch) means **rebuild**: publish nothing and
+run ship again from "1. Build the stacks".
 
 When a ticket stopped, give the user its `reason`, which names the commands, and say what to do
 in its `worktree`:
 
 - conflicts the agent could not resolve: the rebase was aborted, and the branch is as it was.
-  Rebase it onto its `parent` by hand, resolve the conflicts and finish the rebase.
+  Run the `--onto` rebase that `reason` gives (it moves only the ticket's own commit), finish it,
+  then rebuild. Until then the ticket is not ready.
 - failing checks: the branch is left rebased, with the conflicts resolved. Fix the problem and
   `git add` the fix; ship puts it into the ticket's one commit.
 - the branch below it has local commits that are not on origin: the user changed the branch of an
@@ -137,8 +143,16 @@ Ask the user one time: publish these stacks? When the user wants to leave ticket
 
 ## 4. Ship
 
-Run each stack's `commands` in order. If a command fails, stop that stack and report the
-failure. When a ticket's PR is open, run:
+First check that no built ticket, or the branch below it, moved:
+
+```bash
+$AL stack verify <built>       # the `built` file of the build the user approved
+```
+
+It prints `ok`, or what moved and exits non-zero: then tell the user and rebuild.
+
+Then run each stack's `commands` in order. If a command fails, stop that stack and report it; a
+push rejected as `stale info` means the remote moved: rebuild. When a ticket's PR is open, run:
 
 ```bash
 $AL mark <id> shipped --pr <pr url>

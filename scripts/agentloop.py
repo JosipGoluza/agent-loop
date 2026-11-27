@@ -1500,9 +1500,20 @@ def cmd_stack(a) -> None:
     build   commit each staged ticket locally, rebase it onto the one below (with --squash,
             squash a ticket with more commits into one first), resolve a conflict with one agent,
             run the checks and one combine review, and print the push, PR and `gh stack link`
-            commands
+            commands, and `built`: the file that records what was built
+    verify  <built file>: whether every built branch, and the one below it, is still what build
+            built and checked, and no worktree has uncommitted tracked changes (changes nothing;
+            exits non-zero when one moved)
     """
     import stacking
+    if a.action == "verify":
+        if len(a.ids) != 1:
+            raise SystemExit("usage: agentloop.py stack verify <the `built` file of stack build>")
+        problems = stacking.verify(json.loads(Path(a.ids[0]).read_text()))
+        print("\n".join(problems) or "ok")
+        if problems:
+            raise SystemExit(1)
+        return
     p = require_project(a.config)
     cfg = p.config
     t = tracker_for(p)
@@ -1558,9 +1569,13 @@ def cmd_stack(a) -> None:
                                    squash=a.squash)
         stacks = builder.build(stacks)
         stacking.commands(stacks, cfg["repo"], str(p.root), p.dir, prs, bool(cfg["pr"].get("draft")))
+        builder.run_dir.mkdir(parents=True, exist_ok=True)
+        built = builder.run_dir / "built.json"
+        built.write_text(json.dumps(stacking.built_record(stacks, t.ref), indent=2))
     keep = ("id", "title", "branch", "base", "parent", "worktree", "risk", "sensitive", "path", "rebase", "status", "reason",
             "rebased", "resolved", "relined", "outOfPlan", "checks", "findings", "conflicts", "commit", "stat")
-    print(json.dumps({"mode": mode, "link": link, "warnings": warnings, "squash": squash, "stacks": [
+    print(json.dumps({"mode": mode, "link": link, "warnings": warnings, "squash": squash,
+                      **({"built": str(built)} if a.action == "build" else {}), "stacks": [
         {**{k: v for k, v in s.items() if k != "tickets"},
          "tickets": [{"ref": t.ref(x["id"]), **{k: x[k] for k in keep if k in x}} for x in s["tickets"]]} for s in stacks]}, indent=2))
 
@@ -1888,7 +1903,8 @@ def main(argv: list[str] | None = None) -> None:
     x.add_argument("--wf", help="attach: the Workflow run id"); x.add_argument("--transcripts", help="attach: the Workflow transcript folder")
     x.set_defaults(fn=cmd_wf)
     x = sub.add_parser("stack", help="internal, for the ship skill: build the PR stacks of the ready tickets")
-    x.add_argument("action", choices=["plan", "build"]); x.add_argument("ids", nargs="*")
+    x.add_argument("action", choices=["plan", "build", "verify"])
+    x.add_argument("ids", nargs="*", help="the tickets; for verify, the `built` file of stack build")
     x.add_argument("--squash", action="store_true", help="the user confirmed: squash a ticket with more than one commit into one")
     x.set_defaults(fn=cmd_stack)
     x = sub.add_parser("status"); x.add_argument("run", nargs="?"); x.add_argument("--json", action="store_true"); x.set_defaults(fn=cmd_status)
