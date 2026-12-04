@@ -430,7 +430,7 @@ class Loop:
             data.pop("usage", None)
             return data
         tool = self.run.tool(stage)
-        self.run.update(ticket=(t["id"], {"stage": label}))
+        self.run.update(ticket=(t["id"], {"stage": label, "why": ""}))  # a wait reason ends when the ticket moves on
         self.run.log(f"{t['ref']} {label} ({tool})")
         mode = MODES[stage]
         (self.run.dir / f"{t['id']}.{label}.prompt.md").write_text(prompt)  # what the agent was asked, for anyone debugging a run

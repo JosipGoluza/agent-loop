@@ -535,11 +535,12 @@ class GitAdapter:
 
     def __init__(self, files=None, edits=None, stuck=(), stop=None, resolve=None):
         self.files, self.edits, self.stuck, self.stop, self.resolve = files or {}, edits or {}, stuck, stop, resolve or {}
-        self.calls, self.saw = [], {}
+        self.calls, self.saw, self.why = [], {}, {}
 
     def __call__(self, *, tool, prompt, schema, cwd, mode, log_path, **_):
         tid, label = Path(log_path).name.split(".")[:2]
         self.calls.append((tid, label))
+        self.why[(tid, label)] = json.loads((Path(log_path).parent / "run.json").read_text())["tickets"][tid].get("why")
         if (tid, label) == self.stop:
             raise Stop()
         if label.startswith("plan"):
@@ -638,6 +639,7 @@ class StackingRunTest(unittest.TestCase):
             self.assertEqual(self.rev(branch + "^"), self.rev("feat/1-one"))
             self.assertIn("t1.py", fake.saw[tid])                   # it was built on #1's code
             self.assertIn((tid, "plan2"), fake.calls)               # and planned there
+            self.assertEqual(fake.why[(tid, "plan2")], "")          # its "waits for #1" ended when it moved on
             self.assertLess(fake.calls.index(("1", "handoff")), fake.calls.index((tid, "implement")))
             note = self.note(tid)
             self.assertEqual((note["status"], note["base"], note["commit"]), ("ready", "feat/1-one", self.rev(branch)))

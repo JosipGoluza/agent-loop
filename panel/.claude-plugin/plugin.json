@@ -1,7 +1,7 @@
 {
   "name": "agent-loop-panel",
-  "version": "0.3.1",
-  "description": "Live progress of the current agent-loop run above the prompt, from the agents' own transcripts; a full pane on /agent-loop-panel.",
+  "version": "0.4.0",
+  "description": "Live progress of the current agent-loop run above the prompt: phases, a step strip per ticket and honest liveness; a full pane on /agent-loop-panel.",
   "types": "./types/index.d.ts",
   "license": "MIT",
   "author": {
