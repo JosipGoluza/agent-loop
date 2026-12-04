@@ -29,8 +29,8 @@ Commands:
     show-config                     the resolved config plus root and dir (JSON)
     brief [--hook] [--json]         the project brief (--hook: SessionStart JSON, silent outside a project)
     tickets [ID ...] [--all]        ticket objects as JSON (default: the ready ones)
-    prepare ID [ID ...] [--force]   create or reuse each ticket's worktree and run setup
-                                    (--force: also for blocked tickets, on the configured base)
+    prepare ID [ID ...] [--force]   internal, for debugging: create or reuse each ticket's worktree
+                                    and run setup (--force: also for blocked tickets)
     run [ID ...] [--plan] [--force] [--detach] [--resume RUN [--build]]
                                     the loop over the ids (default: every ready ticket); --plan stops
                                     after planning (--resume RUN --build carries on with those plans);
@@ -41,8 +41,9 @@ Commands:
                                     copy a file or folder into the project knowledge, with text versions
     knowledge [--json]              the knowledge index
     annotate ID [--summary S] [--use U] [--title T] [--kind K] [--date D] [--status new|distilled]
-    handoffs [--status S]           handoff notes as JSON
-    mark ID STATUS [--pr URL]       set a handoff's status (ready, needs-human, shipped)
+    handoffs [--status S]           internal, for debugging: handoff notes as JSON
+    mark ID STATUS [--pr URL]       set a handoff's status: ready (after the user fixed a ticket that
+                                    needed them, so ship takes it), needs-human, shipped
     stack plan|build [IDS] [--squash]  internal, for the ship skill: the PR stacks of the ready tickets
     move ID COLUMN_KEY              move a ticket to a configured column (ready, doing, review) or a named one
 """
@@ -771,8 +772,8 @@ def handoffs(p: Project) -> list[dict]:
 
 
 def section(body: str, title: str) -> str:
-    m = re.search(rf"^## {re.escape(title)}\s*\n(.*?)(?=^## |\Z)", body, re.S | re.M)
-    return m.group(1).strip() if m else ""
+    import runner
+    return runner.section(body, title)
 
 
 # --- brief -------------------------------------------------------------------

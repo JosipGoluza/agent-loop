@@ -161,9 +161,7 @@ def drop_meta(path: Path, key: str) -> None:
     path.write_text(re.sub(rf"^{key}:.*\n", "", path.read_text(), count=1, flags=re.M))
 
 
-def section(body: str, title: str) -> str:
-    m = re.search(rf"^## {re.escape(title)}\s*\n(.*?)(?=^## |\Z)", body, re.S | re.M)
-    return m.group(1).strip() if m else ""
+section = runner.section
 
 
 # --- plan ----------------------------------------------------------------------

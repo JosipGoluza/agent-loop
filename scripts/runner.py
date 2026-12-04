@@ -128,7 +128,7 @@ def finding_text(f: dict) -> str:
 def blocking(review: dict) -> bool:
     """Confirmed blocker or major findings the change introduced, or a failing check."""
     return (any(f["severity"] != "minor" for f in review["findings"])
-            or bool(review["unmetCriteria"]) or any(not c["ok"] for c in review["checks"]))
+            or any(not c["ok"] for c in review["checks"]))
 
 
 def class_key(f: dict) -> tuple[str, str]:
@@ -159,6 +159,12 @@ def scope_files_note(files: list[str]) -> str:
         "For each one, report a `major` finding with class `scope` and that file, unless the ticket clearly needs the "
         "change there (say why in the finding). Do not report them otherwise.",
     ])
+
+
+def section(body: str, title: str) -> str:
+    """The text under a `## title` heading of a handoff note or plan."""
+    m = re.search(rf"^## {re.escape(title)}\s*\n(.*?)(?=^## |\Z)", body, re.S | re.M)
+    return m.group(1).strip() if m else ""
 
 
 def git_out(worktree: str, *args: str) -> str:
@@ -486,7 +492,7 @@ class Loop:
         failing = [c["cmd"] for c in checks if not c["ok"]]
         if failing:  # red checks: the fixer gets their output first; reviewers read code that passes
             self.run.log(f"{t['ref']} review{suffix}: checks failing ({', '.join(failing)}): fixing before review")
-            result = {"round": round_, "findings": [], "preExisting": [], "unmetCriteria": [], "checks": checks,
+            result = {"round": round_, "findings": [], "preExisting": [], "checks": checks,
                       "refuted": [], "sensitive": sensitive, "outOfPlan": outside, "skipped": "checks"}
             (self.run.dir / f"{t['id']}.round{round_}.json").write_text(json.dumps(result, indent=2))
             return result
@@ -535,7 +541,7 @@ class Loop:
             found = [f for f in found if "refuted" not in f]
             if refuted:
                 self.run.log(f"{t['ref']} review{suffix}: {len(refuted)} finding(s) refuted by the skeptics")
-        result = {"round": round_, "findings": found, "preExisting": pre_existing, "unmetCriteria": [], "checks": checks,
+        result = {"round": round_, "findings": found, "preExisting": pre_existing, "checks": checks,
                   "refuted": refuted, "sensitive": sensitive, "outOfPlan": outside}
         (self.run.dir / f"{t['id']}.round{round_}.json").write_text(json.dumps(result, indent=2))
         return result
@@ -548,7 +554,6 @@ class Loop:
                  if review.get("skipped") else [])
         lines += [f"{n}. [{f['severity']}, {f.get('class') or 'unclassified'}; {f['lens']} review] " + finding_text(f).replace("\n", "\n   ")
                  for n, f in enumerate(todo, 1)]
-        lines += [f"- [unmet criterion] {c}" for c in review["unmetCriteria"]]
         lines += [f"- [failing check] `{c['cmd']}`" + (f"\n  Output (tail):\n  " + c.get("tail", "").replace("\n", "\n  ") if c.get("tail") else "")
                   for c in review["checks"] if not c["ok"]]
         return todo, "\n".join(lines)
