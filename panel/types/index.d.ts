@@ -66,8 +66,81 @@ export type Snapshot = {
   log: string[]
 }
 
+// --- navigation (kept in session state, so a reload keeps the person's place) ---
+
+// What the person opened: a ticket of the run, or one agent call of a ticket.
+export type NavItem = { kind: 'ticket'; id: string } | { kind: 'agent'; id: string; label: string }
+
+export type Nav = {
+  stack: NavItem[] // empty: the run screen; the last item is the one shown
+  focus: Record<string, string> // screen key -> the key of the row focused there
+  filter: string // tickets whose id, ref or name hold it
+  filtering: boolean // the filter field is open
+  help: boolean // the help overlay is open
+  expanded: boolean // an agent's whole prompt shows, not its first lines
+}
+
+// --- detail of one opened item, read when it is opened and on each refresh while it shows ---
+
+export type Finding = {
+  severity: string
+  file: string
+  line: number | null
+  issue: string
+  lens: string
+  verified: boolean // a skeptic confirmed it
+  refuted: boolean // a skeptic refuted it: nobody acted on it
+}
+
+export type ReviewRound = {
+  round: number // 0 for the first review
+  findings: Finding[]
+  fix?: { label: string; summary: string } // the fix round these findings started, once it answered
+}
+
+// One agent call of a ticket, in the order they started.
+export type AgentCall = { label: string; state: 'running' | 'done' | 'failed'; startMs: number; endMs: number | null }
+
+export type TicketDetail = {
+  kind: 'ticket'
+  id: string
+  ref: string
+  name: string
+  plan: { summary: string; files: string[] } | null
+  rounds: ReviewRound[]
+  agents: AgentCall[]
+  handoff: string // the handoff note (Markdown), once written
+  diffStat: string // git diff --stat against the ticket's base
+  branch: string
+  worktree: string
+  base: string
+  commit: string
+}
+
+export type FeedLine = { kind: 'tool' | 'text' | 'result'; text: string }
+
+export type AgentDetail = {
+  kind: 'agent'
+  id: string
+  ref: string
+  label: string
+  state: AgentCall['state']
+  startMs: number
+  endMs: number | null
+  tool?: string
+  model?: string
+  prompt: string // the prompt it was given, maybe cut short
+  promptLines: number // all its lines
+  feed: FeedLine[] // its stream, newest last
+  answer: string | null // its structured answer, as JSON
+  usage: { tokens?: number; costUsd?: number; durationMs?: number; exitCode?: number } | null
+  reason?: string // why it failed, from the runner's log
+}
+
+export type Detail = TicketDetail | AgentDetail
+
 declare module 'claude-code' {
   interface PluginState {
-    'agent-loop-panel': { snapshot: Shaped<Snapshot | null> }
+    'agent-loop-panel': { snapshot: Shaped<Snapshot | null>; nav: Shaped<Nav>; detail: Shaped<Detail | null> }
   }
 }

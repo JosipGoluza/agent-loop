@@ -1,8 +1,25 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { Liveness, Phase, PhaseCount, RunningAgent, Snapshot, Step, TicketRow, Usage } from '../types'
+import type {
+  AgentCall,
+  AgentDetail,
+  Detail,
+  FeedLine,
+  Finding,
+  Liveness,
+  NavItem,
+  Phase,
+  PhaseCount,
+  ReviewRound,
+  RunningAgent,
+  Snapshot,
+  Step,
+  TicketDetail,
+  TicketRow,
+  Usage,
+} from '../types'
 
-import { events, parse, toolOf, windowOf } from './activity'
+import { events, feed, parse, toolOf, windowOf } from './activity'
 
 // The run reader: the only code that knows the run folder. The runner writes
 // <state>/runs/<id>/run.json, heartbeat.json every few seconds while it is alive, log.txt, and per
@@ -24,8 +41,8 @@ type RunJson = {
   finished?: string | null
   pid?: number
   agents?: Record<string, string | null>
-  prepared?: { id: string; ref?: string; worktree?: string }[]
-  tickets?: Record<string, { ref?: string; name?: string; stage?: string; status?: string; rounds?: number; risk?: string; why?: string }>
+  prepared?: { id: string; ref?: string; worktree?: string; branch?: string; base?: string }[]
+  tickets?: Record<string, { ref?: string; name?: string; stage?: string; status?: string; rounds?: number; risk?: string; why?: string; commit?: string }>
 }
 
 type Entry = { name: string; size: number; mtimeMs: number }
@@ -67,6 +84,7 @@ export function forget() {
   cache.usage.clear()
   cache.tools.clear()
   cache.tails.clear()
+  lastDetail = null
 }
 
 // An agent result file: <ticket>.<label>.json, not a round, checks or the run's own files.
@@ -437,4 +455,188 @@ export async function load($: EngineInterface): Promise<Snapshot | null> {
     usage: total,
     log: log.slice(-4).map(line => line.replace(/^\d{4}-\d\d-\d\dT/, '')),
   }
+}
+
+// --- the detail of one opened ticket or agent: read when it is opened, and again each refresh ---
+
+const PROMPT_MAX_LINES = 400 // of a prompt kept in the detail; the view shows fewer unless asked
+const ANSWER_MAX = 6000 // characters of an agent's answer
+const FEED_MAX = 200 // feed lines kept, newest last
+
+const withoutFront = (md: string) => md.replace(/^---\n[\s\S]*?\n---\n+/, '') // a handoff note's front matter
+
+async function json($: EngineInterface, path: string): Promise<Record<string, any> | null> {
+  try {
+    const data = JSON.parse(await $.fs.read(path))
+    return data && typeof data === 'object' ? data : null
+  } catch {
+    return null
+  }
+}
+
+function finding(f: Record<string, any>, refuted: boolean): Finding {
+  return {
+    severity: String(f.severity ?? 'minor'),
+    file: String(f.file ?? ''),
+    line: typeof f.line === 'number' ? f.line : null,
+    issue: String(f.issue ?? ''),
+    lens: String(f.lens ?? ''),
+    verified: f.verified === true,
+    refuted,
+  }
+}
+
+// Each agent call of a ticket, from its prompt and result files, as the run screen counts them.
+function calls(id: string, entries: Map<string, Entry>, running: Set<string>): AgentCall[] {
+  const out: AgentCall[] = []
+  for (const [name, entry] of entries) {
+    if (!name.startsWith(`${id}.`) || !name.endsWith('.prompt.md')) continue
+    const label = name.slice(id.length + 1, -'.prompt.md'.length)
+    const result = entries.get(`${id}.${label}.json`)
+    const state: AgentCall['state'] = result ? 'done' : running.has(label) ? 'running' : 'failed'
+    out.push({ label, state, startMs: entry.mtimeMs, endMs: result ? result.mtimeMs : state === 'failed' ? entry.mtimeMs : null })
+  }
+  return out.sort((a, b) => a.startMs - b.startMs || a.label.localeCompare(b.label))
+}
+
+async function ticketDetail($: EngineInterface, p: Parsed, row: TicketRow, now: number): Promise<TicketDetail> {
+  const { dir, run, entries } = p
+  const id = row.id
+  const plans = [...entries.values()].filter(e => new RegExp(`^${id}\\.plan\\d*\\.json$`).test(e.name)).sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const planData = plans[0] ? await json($, `${dir}/${plans[0].name}`) : null
+  const plan = planData ? { summary: String(planData.summary ?? ''), files: Array.isArray(planData.files) ? planData.files.map(String) : [] } : null
+
+  const rounds: ReviewRound[] = []
+  const numbers = [...entries.keys()]
+    .map(name => new RegExp(`^${id}\\.round(\\d+)\\.json$`).exec(name))
+    .filter((m): m is RegExpExecArray => !!m)
+    .map(m => Number(m[1]))
+    .sort((a, b) => a - b)
+  for (const n of numbers) {
+    const data = await json($, `${dir}/${id}.round${n}.json`)
+    if (!data) continue
+    const found = [
+      ...(Array.isArray(data.findings) ? data.findings : []).map((f: Record<string, any>) => finding(f, false)),
+      ...(Array.isArray(data.refuted) ? data.refuted : []).map((f: Record<string, any>) => finding(f, true)),
+    ]
+    const fixLabel = `fix${n + 1}`
+    const fixData = entries.has(`${id}.${fixLabel}.json`) ? await json($, `${dir}/${id}.${fixLabel}.json`) : null
+    rounds.push({ round: n, findings: found, ...(fixData ? { fix: { label: fixLabel, summary: String(fixData.summary ?? '') } } : {}) })
+  }
+
+  // The note in handoffs/ may be from an earlier run of the ticket: shown once this run handed off.
+  const handedOff = entries.has(`${id}.handoff.json`) || entries.has(`${id}.handoff2.json`)
+  const handoff = handedOff && cache.stateDir ? withoutFront(await $.fs.read(`${cache.stateDir}/handoffs/${id}.md`).catch(() => '')) : ''
+
+  const prep = (run.prepared ?? []).find(x => x.id === id)
+  const worktree = prep?.worktree ?? ''
+  let diffStat = ''
+  if (worktree) {
+    const key = `stat:${worktree}`
+    const known = cache.diffs.get(key)
+    if (known && now - known.at < DIFF_EVERY_MS) diffStat = known.value
+    else {
+      // against where the ticket branched off its base, so a base that moved on adds nothing
+      const fork = prep?.base ? await $.process.run(['git', '-C', worktree, 'merge-base', prep.base, 'HEAD']).catch(() => ({ exitCode: 1, stdout: '' })) : null
+      const from = fork && fork.exitCode === 0 && fork.stdout.trim() ? fork.stdout.trim() : prep?.base || 'HEAD'
+      const r = await $.process.run(['git', '-C', worktree, 'diff', '--stat', from]).catch(() => ({ exitCode: 1, stdout: '' }))
+      diffStat = r.exitCode === 0 ? r.stdout.trimEnd() : ''
+      cache.diffs.set(key, { at: now, value: diffStat })
+    }
+  }
+  return {
+    kind: 'ticket',
+    id,
+    ref: row.ref,
+    name: row.name,
+    plan,
+    rounds,
+    agents: calls(id, entries, new Set(row.running.map(a => a.label))),
+    handoff: handoff.trim(),
+    diffStat,
+    branch: prep?.branch ?? '',
+    worktree,
+    base: prep?.base ?? '',
+    commit: run.tickets?.[id]?.commit ?? '',
+  }
+}
+
+async function agentDetail($: EngineInterface, p: Parsed, row: TicketRow, label: string): Promise<AgentDetail | null> {
+  const { dir, entries, log } = p
+  const id = row.id
+  const promptEntry = entries.get(`${id}.${label}.prompt.md`)
+  if (!promptEntry) return null
+  const lines = (await $.fs.read(`${dir}/${promptEntry.name}`).catch(() => '')).split('\n')
+  const resultEntry = entries.get(`${id}.${label}.json`)
+  const result = resultEntry ? await json($, `${dir}/${resultEntry.name}`) : null
+  const reportedUsage = (result?.usage ?? null) as (Reported & { durationMs?: number; exitCode?: number }) | null
+  const running = row.running.find(a => a.label === label)
+
+  let feedLines: FeedLine[] = []
+  let tool = reportedUsage?.tool ?? running?.tool
+  let model = reportedUsage?.model ?? running?.model
+  const logEntry = entries.get(`${id}.${label}.log`)
+  if (logEntry) {
+    const head = String(await $.fs.read(`${dir}/${logEntry.name}`, { offset: 0, length: 512 }).catch(() => ''))
+    tool ??= toolOf(head)
+    const offset = Math.max(0, logEntry.size - LONG_TAIL_BYTES)
+    const text = String(await $.fs.read(`${dir}/${logEntry.name}`, { offset, length: logEntry.size - offset }).catch(() => ''))
+    const evs = events(text, offset > 0)
+    feedLines = feed(tool, evs).slice(-FEED_MAX)
+    model ??= parse(tool, evs).model
+  }
+
+  let answer: string | null = null
+  if (result) {
+    const { usage: _usage, ...rest } = result
+    const textOf = JSON.stringify(rest, null, 2)
+    answer = textOf.length > ANSWER_MAX ? `${textOf.slice(0, ANSWER_MAX)}\n…` : textOf
+  }
+  const failedLine = log.map(line => /^\S+ (\S+) (\S+) failed: (.*)$/.exec(line)).find(m => m && m[1] === row.ref && m[2] === label)
+  const state: AgentCall['state'] = result ? 'done' : running ? 'running' : 'failed'
+  const tokensUsed = reportedUsage ? tokensOf(reportedUsage) : 0
+  return {
+    kind: 'agent',
+    id,
+    ref: row.ref,
+    label,
+    state,
+    startMs: promptEntry.mtimeMs,
+    endMs: resultEntry ? resultEntry.mtimeMs : state === 'failed' ? promptEntry.mtimeMs : null,
+    ...(tool ? { tool } : {}),
+    ...(model ? { model } : {}),
+    prompt: lines.slice(0, PROMPT_MAX_LINES).join('\n'),
+    promptLines: lines.length,
+    feed: feedLines,
+    answer,
+    usage: reportedUsage
+      ? {
+          ...(tokensUsed ? { tokens: tokensUsed } : {}),
+          ...(typeof reportedUsage.costUsd === 'number' ? { costUsd: reportedUsage.costUsd } : {}),
+          ...(typeof reportedUsage.durationMs === 'number' ? { durationMs: reportedUsage.durationMs } : {}),
+          ...(typeof reportedUsage.exitCode === 'number' ? { exitCode: reportedUsage.exitCode } : {}),
+        }
+      : null,
+    ...(failedLine?.[3] ? { reason: failedLine[3] } : {}),
+  }
+}
+
+// The detail last read, and what it was read from: read again only when one of its files changed,
+// the ticket moved on, or (for a ticket) its diff is due. Each refresh while it shows asks.
+let lastDetail: { sig: string; at: number; detail: Detail | null } | null = null
+
+// The detail of what the person opened, in the run shown: null when it is not in that run.
+export async function loadDetail($: EngineInterface, item: NavItem, s: Snapshot): Promise<Detail | null> {
+  const p = cache.parsed
+  const row = s.tickets.find(t => t.id === item.id)
+  if (!p || !row) return null
+  const prefix = item.kind === 'ticket' ? `${item.id}.` : `${item.id}.${item.label}.`
+  const files = [...p.entries.values()].filter(e => e.name.startsWith(prefix)).map(e => `${e.name}:${e.size}:${e.mtimeMs}`).sort()
+  const sig = [p.dir, JSON.stringify(item), row.stage, row.status, row.running.map(a => a.label).join(','), ...files].join('|')
+  const now = await $.clock.now()
+  const isDiffDue = item.kind === 'ticket' && now - (lastDetail?.at ?? 0) >= DIFF_EVERY_MS
+  if (lastDetail && lastDetail.sig === sig && !isDiffDue) return lastDetail.detail
+  const detail = item.kind === 'ticket' ? await ticketDetail($, p, row, now) : await agentDetail($, p, row, item.label)
+  lastDetail = { sig, at: now, detail }
+  return detail
 }

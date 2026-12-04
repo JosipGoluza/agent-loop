@@ -77,7 +77,9 @@ run `/agent-loop:sprint`. `/agent-loop:sprint status` shows the result; nothing 
 The sprint runs in the background (see [Runs](#runs)). The optional `agent-loop-panel` adds a band
 above the prompt with what each ticket does now: its stage, the agents running, the size of its
 change so far and its fix rounds. It only reads the run's files, so it costs no tokens.
-`/agent-loop-panel` opens its full pane.
+`/agent-loop-panel` opens its full pane, which works from the keyboard: `j`/`k` move, Enter opens a
+ticket (plan, findings, fixes, change, handoff note) or an agent (live activity, answer, prompt,
+tokens and cost), Esc goes back, `/` filters and `?` lists the keys.
 
 ### Also runs on Codex and Cursor (experimental)
 
