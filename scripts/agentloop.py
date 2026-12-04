@@ -1604,6 +1604,9 @@ def cmd_status(a) -> None:
     if not path.is_file():
         raise SystemExit(f"No run {run_id}; runs: {', '.join(runs[-5:])}")
     state = json.loads(path.read_text())
+    state["liveness"] = runner.liveness(d / run_id, state)
+    if state["liveness"] == "quiet":
+        state["quietMinutes"] = int((time.time() - (runner.last_change(d / run_id) or time.time())) // 60)
     if a.json:
         state.pop("prepared", None)
         print(json.dumps(state, indent=2))

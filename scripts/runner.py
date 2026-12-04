@@ -37,6 +37,9 @@ MODES = {"plan": "read", "implement": "write", "review": "check", "fix": "write"
 Adapter = Callable[..., dict]
 Stacker = Callable[[str, str, list], dict]  # agentloop.stack_ticket for one run: (ticket, onto, needs)
 RESOLVE_ROUNDS = 6
+HEARTBEAT_SECONDS = 5   # how often a live run refreshes heartbeat.json
+STALE_BEATS = 3         # a heartbeat older than this many intervals is stale
+QUIET_SECONDS = 600     # a live run with no run.json or log change for this long is quiet
 
 
 def render(template: str, /, **values) -> str:
@@ -274,6 +277,7 @@ class Run:
     agent_args: dict = field(default_factory=dict)
     plan_only: bool = False
     lock: threading.RLock = field(default_factory=threading.RLock)
+    heartbeat_seconds: float = field(default_factory=lambda: HEARTBEAT_SECONDS)  # read at build time, so tests can patch it
 
     @property
     def id(self) -> str:
@@ -317,6 +321,86 @@ class Run:
         s = json.loads((run_dir / "run.json").read_text())
         return cls(run_dir, s["project"], s["prepared"], s["agents"], s.get("models", {}),
                    s.get("timeoutMinutes", 30), s.get("agentArgs", {}), s.get("planOnly", False))
+
+
+class Heartbeat:
+    """While the loop runs, a background thread rewrites `heartbeat.json` in the run folder every
+    `interval` seconds, whatever the agents are doing. It is its own file, so it never races the
+    run.json updates. Leaving the block stops the thread."""
+
+    FILE = "heartbeat.json"
+
+    def __init__(self, run_dir: Path, interval: float):
+        self.path, self.interval = Path(run_dir) / self.FILE, interval
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._beat, name="agent-loop-heartbeat", daemon=True)
+
+    def write(self) -> None:
+        tmp = self.path.with_name(self.FILE + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"pid": os.getpid(), "at": now(), "time": time.time()}))
+            tmp.replace(self.path)
+        except OSError:
+            pass  # a missed beat must not stop the run
+
+    def _beat(self) -> None:
+        while True:
+            self.write()
+            if self.stop.wait(self.interval):
+                return
+
+    def __enter__(self) -> "Heartbeat":
+        self.write()  # the first beat is there before any agent starts
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop.set()
+        self.thread.join()
+
+
+def pid_alive(pid) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it exists, under another user
+    except (OSError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def mtime(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def last_change(run_dir: Path) -> float | None:
+    """When run.json or a log of the run last changed (the heartbeat does not count)."""
+    times = [mtime(p) for p in [run_dir / "run.json", run_dir / "log.txt", *run_dir.glob("*.log")]]
+    return max((t for t in times if t is not None), default=None)
+
+
+def liveness(run_dir: Path, state: dict, now_ts: float | None = None, interval: float | None = None) -> str:
+    """`finished`, `stopped` (stale heartbeat and the runner's pid is gone), `quiet` (alive, but no
+    run.json or log change for QUIET_SECONDS) or `running`. The panel uses the same rules."""
+    if state.get("finished"):
+        return "finished"
+    run_dir = Path(run_dir)
+    t = time.time() if now_ts is None else now_ts
+    beat = mtime(run_dir / Heartbeat.FILE)
+    stale = beat is None or t - beat > STALE_BEATS * (HEARTBEAT_SECONDS if interval is None else interval)
+    if stale and not pid_alive(state.get("pid")):
+        return "stopped"
+    changed = last_change(run_dir)
+    if changed is not None and t - changed >= QUIET_SECONDS:
+        return "quiet"
+    return "running"
 
 
 class Loop:
@@ -705,8 +789,14 @@ class Loop:
     # --- the run --------------------------------------------------------------
 
     def execute(self) -> dict:
+        """Run the loop with a heartbeat. run.json records this process as the runner, so a resume
+        from a new process starts a fresh heartbeat under its own pid."""
+        self.run.update(started=now(), finished=None, pid=os.getpid())
+        with Heartbeat(self.run.dir, self.run.heartbeat_seconds):
+            return self._execute()
+
+    def _execute(self) -> dict:
         tickets = self.run.tickets
-        self.run.update(started=now(), finished=None)
         self.run.log(f"run {self.run.id}: {len(tickets)} ticket(s), tools " +
                      ", ".join(f"{s}={self.run.tool(s)}" for s in STAGES))
 
@@ -862,9 +952,21 @@ class Loop:
         return summary
 
 
+def run_state(state: dict) -> str:
+    """The header's word for the run: its liveness when status added it."""
+    if state.get("finished"):
+        return "finished " + state["finished"]
+    live = state.get("liveness")
+    if live == "stopped":
+        return f"stopped; resume with `agentloop.py run --resume {state.get('id')} --detach`"
+    if live == "quiet":
+        return f"quiet: no change for {state['quietMinutes']} min" if state.get("quietMinutes") else "quiet"
+    return "running"
+
+
 def status_text(state: dict) -> str:
     """A short human report of a run, finished or not."""
-    out = [f"Run {state.get('id')} ({'finished ' + state['finished'] if state.get('finished') else 'running'}; started {state.get('started') or state.get('created')})"]
+    out = [f"Run {state.get('id')} ({run_state(state)}; started {state.get('started') or state.get('created')})"]
     for tid, t in (state.get("tickets") or {}).items():
         extra = (f", {t['rounds']} fix round(s)" if t.get("rounds") else "") + (", HIGH RISK" if t.get("risk") == "high" else "")
         out.append(f"- {t.get('ref', tid)} {t.get('name', '')}: {t.get('status') or t.get('stage')}{extra}"

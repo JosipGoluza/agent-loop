@@ -12,6 +12,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -336,6 +338,91 @@ class LoopTest(unittest.TestCase):
         worst = next(f for f in merged if f["file"] == "a.py")
         self.assertEqual((worst["severity"], worst["lens"]), ("blocker", "correctness, standards"))
 
+    # --- heartbeat and liveness ------------------------------------------------
+
+    def dead_pid(self):
+        proc = subprocess.Popen([sys.executable, "-c", ""])
+        proc.wait()  # reaped, so the pid is gone, not a zombie
+        return proc.pid
+
+    def backdate(self, *paths, seconds):
+        t = time.time() - seconds
+        for p in paths:
+            os.utime(p, (t, t))
+
+    def beat_threads(self):
+        return [th for th in threading.enumerate() if th.name == "agent-loop-heartbeat" and th.is_alive()]
+
+    def test_a_live_run_refreshes_its_heartbeat_and_stops_it_at_the_end(self):
+        run = self.make_run(["3"])
+        run.heartbeat_seconds = 0.02
+        fake, seen = FakeAdapter(), []
+
+        def slow(**kw):
+            if kw["log_path"].name.startswith("3.implement"):
+                for _ in range(10):  # one long agent call
+                    time.sleep(0.02)
+                    beat = json.loads((run.dir / "heartbeat.json").read_text())
+                    seen.append((beat["time"], beat["pid"], runner.liveness(run.dir, run.state(), interval=0.02)))
+            return fake(**kw)
+
+        self.execute(run, slow)
+        self.assertGreaterEqual(len({t for t, _, _ in seen}), 2)            # it refreshed during the call
+        self.assertEqual({(pid, live) for _, pid, live in seen}, {(os.getpid(), "running")})
+        self.assertEqual(run.state()["pid"], os.getpid())
+        self.assertEqual(runner.liveness(run.dir, run.state(), interval=0.02), "finished")
+        self.assertEqual(self.beat_threads(), [])
+        last = (run.dir / "heartbeat.json").stat().st_mtime_ns
+        time.sleep(0.1)
+        self.assertEqual((run.dir / "heartbeat.json").stat().st_mtime_ns, last)  # no more beats
+
+    def test_a_stale_heartbeat_with_a_dead_runner_is_stopped(self):
+        run = self.make_run(["3"])
+        (run.dir / "heartbeat.json").write_text("{}")
+        self.backdate(run.dir / "heartbeat.json", seconds=60)
+        run.update(pid=self.dead_pid())
+        self.assertEqual(runner.liveness(run.dir, run.state(), interval=5), "stopped")
+        run.update(pid=os.getpid())                                         # alive: a late beat is not a stop
+        self.assertEqual(runner.liveness(run.dir, run.state(), interval=5), "running")
+        (run.dir / "heartbeat.json").unlink()                               # a run from before the heartbeat
+        run.update(pid=self.dead_pid())
+        self.assertEqual(runner.liveness(run.dir, run.state(), interval=5), "stopped")
+        run.update(finished=runner.now())
+        self.assertEqual(runner.liveness(run.dir, run.state(), interval=5), "finished")
+
+    def test_a_live_run_with_nothing_written_for_ten_minutes_is_quiet(self):
+        run = self.make_run(["3"])
+        run.update(pid=os.getpid())
+        (run.dir / "log.txt").write_text("started\n")
+        (run.dir / "3.implement.log").write_text("…")
+        (run.dir / "heartbeat.json").write_text("{}")
+        self.backdate(run.dir / "run.json", run.dir / "log.txt", seconds=11 * 60)
+        self.assertEqual(runner.liveness(run.dir, run.state(), interval=5), "running")  # an agent log still moves
+        self.backdate(run.dir / "3.implement.log", seconds=11 * 60)
+        self.assertEqual(runner.liveness(run.dir, run.state(), interval=5), "quiet")
+        self.assertIn("quiet: no change for 11 min", runner.status_text({**run.state(), "liveness": "quiet", "quietMinutes": 11}))
+
+    def test_a_resume_starts_a_fresh_heartbeat(self):
+        run = self.make_run(["3"])
+        run.heartbeat_seconds = 0.02
+        fake = FakeAdapter()
+
+        def dies(**kw):
+            if kw["log_path"].name.startswith("3.review"):
+                raise Stop()
+            return fake(**kw)
+
+        with self.assertRaises(Stop):
+            self.execute(run, dies)
+        self.assertEqual(self.beat_threads(), [])
+        self.backdate(run.dir / "heartbeat.json", seconds=60)
+        old = (run.dir / "heartbeat.json").stat().st_mtime
+        again = runner.Run.load(run.dir)
+        again.heartbeat_seconds = 0.02
+        self.execute(again, FakeAdapter())
+        self.assertGreater((run.dir / "heartbeat.json").stat().st_mtime, old)
+        self.assertEqual(runner.liveness(run.dir, again.state()), "finished")
+
     def test_prompts_render_without_leftover_placeholders(self):
         t = ticket("1")
         loop = runner.Loop(self.make_run(["1"]), FakeAdapter())
@@ -395,6 +482,10 @@ class RunCommandTest(unittest.TestCase):
         with redirect_stdout(status):
             al.main(["status"])
         self.assertIn("Ready to ship: #1", status.getvalue())
+        raw = io.StringIO()
+        with redirect_stdout(raw):
+            al.main(["status", "--json"])
+        self.assertEqual(json.loads(raw.getvalue())["liveness"], "finished")
         moved = io.StringIO()
         with redirect_stdout(moved):
             al.main(["move", "1", "Done"])
@@ -594,6 +685,19 @@ class StackingRunTest(unittest.TestCase):
         run_id = sorted(p.name for p in (self.state / "runs").iterdir())[-1]
         one = self.rev("feat/1-one")
         self.assertEqual(self.rev("feat/2-two"), one)               # moved onto #1, nothing built yet
+        run_dir = self.state / "runs" / run_id
+        state = json.loads((run_dir / "run.json").read_text())
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        (run_dir / "run.json").write_text(json.dumps({**state, "pid": dead.pid}))  # the runner was killed
+        stale = time.time() - 60
+        os.utime(run_dir / "heartbeat.json", (stale, stale))
+        for argv, check in ((["status", "--json"], lambda out: json.loads(out)["liveness"] == "stopped"),
+                            (["status"], lambda out: f"run --resume {run_id} --detach" in out)):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                al.main(argv)
+            self.assertTrue(check(out.getvalue()), out.getvalue())
         fake = GitAdapter()
         summary = self.run_cli(fake, "--resume", run_id)
         self.assertEqual([(r["ref"], r["base"]) for r in summary["ready"]], [("#1", "origin/main"), ("#2", "feat/1-one")])
