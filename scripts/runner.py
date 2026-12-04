@@ -426,7 +426,9 @@ class Loop:
     def call(self, t: dict, label: str, stage: str, prompt: str, schema: str) -> dict | None:
         cached = self.run.dir / f"{t['id']}.{label}.json"
         if cached.is_file():
-            return json.loads(cached.read_text())
+            data = json.loads(cached.read_text())
+            data.pop("usage", None)
+            return data
         tool = self.run.tool(stage)
         self.run.update(ticket=(t["id"], {"stage": label}))
         self.run.log(f"{t['ref']} {label} ({tool})")
@@ -442,11 +444,12 @@ class Loop:
         except Exception as e:  # noqa: BLE001 - one failed agent must not stop the other tickets
             self.run.log(f"{t['ref']} {label} failed: {e}")
             return None
+        usage = result.pop("usage", None)  # saved on the result file for the panel; the stages never see it
         if before is not None and fingerprint(t["worktree"]) != before:
             self.run.log(f"{t['ref']} {label}: the reviewer changed files in the worktree")
             result.setdefault("findings", []).append({"severity": "major", "file": None, "line": None, "fix": None,
                                                       "issue": "The reviewer edited the worktree; re-check its changes."})
-        cached.write_text(json.dumps(result, indent=2))
+        cached.write_text(json.dumps({**result, "usage": usage} if usage else result, indent=2))
         return result
 
     def knowledge_note(self, picked: dict | None) -> str:

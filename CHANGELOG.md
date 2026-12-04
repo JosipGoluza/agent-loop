@@ -25,6 +25,16 @@ One engine and four skills. Released together with the reworked panel.
   long agent call. `agentloop.py status` (text and `--json`) reports the run's `liveness`:
   `running`, `quiet` (alive, nothing written for 10 minutes), `stopped` (no heartbeat and the
   runner is gone; it says how to resume) or `finished`.
+- Each agent's log (`<ticket>.<label>.log`) is written while the agent runs, one line at a time,
+  instead of after it exits. Claude runs with `--output-format stream-json --verbose`, Codex with
+  `--json`, and Cursor with `--output-format stream-json`, so the log holds one JSON event per line.
+  A timed-out agent is killed together with anything it started, and its partial log stays.
+- Each agent's result file (`<ticket>.<label>.json`) records a `usage` object: tool, model,
+  duration, input, output and cache tokens, cost, context window and exit code. Only the fields
+  the tool reports are recorded. Codex and Cursor report no cost, and when a tool reports no
+  duration the measured wall time is used. The stages never see `usage`, so it never reaches
+  prompts, handoffs or round files.
+- A failed Codex run's error message now comes from its event stream, where Codex reports it.
 
 ### Fixed
 

@@ -122,6 +122,29 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(again["ready"], first["ready"])
         self.assertEqual(again["needsHuman"], first["needsHuman"])
 
+    def test_usage_is_saved_on_the_result_file_and_kept_from_the_stages(self):
+        fake = FakeAdapter()
+        usage = {"tool": "codex", "model": "gpt-5", "durationMs": 1200, "inputTokens": 10, "outputTokens": 2, "exitCode": 0}
+
+        def with_usage(**kw):
+            return {**fake(**kw), "usage": usage}
+        run_dir = self.tmp / "runs" / "r1"
+        first = self.execute(self.make_run(["3"]), with_usage)
+        self.assertEqual(json.loads((run_dir / "3.plan.json").read_text())["usage"], usage)
+        self.assertEqual(json.loads((run_dir / "3.handoff.json").read_text())["usage"], usage)
+        # nothing the stages build from an answer carries it
+        self.assertNotIn("usage", (self.tmp / "handoffs" / "3.md").read_text())
+        self.assertNotIn("usage", json.loads((run_dir / "3.round0.json").read_text()))
+        self.assertNotIn("usage", first["ready"][0])
+        # a resume reads the saved answers without passing usage on
+        seen = []
+        loop = runner.Loop(runner.Run.load(run_dir), FakeAdapter(fail=True), lambda worktree, checks: [])
+        seen.append(loop.call(ticket("3"), "plan", "plan", "p", "plan"))
+        self.assertNotIn("usage", seen[0])
+        self.assertEqual(seen[0]["files"], FILES["3"])
+        again = self.execute(runner.Run.load(run_dir), FakeAdapter(fail=True))
+        self.assertEqual(again["ready"], first["ready"])
+
     def test_plan_only(self):
         fake = FakeAdapter()
         summary = self.execute(self.make_run(["1", "2", "6"], plan_only=True), fake)
