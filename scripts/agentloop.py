@@ -1161,8 +1161,10 @@ def cmd_brief(a) -> None:
     except OSError:
         pass
     if a.hook:
-        intro = ("The agent-loop plugin generated this brief for the project this session runs in. "
-                 "It is current as of session start; the agent-loop brief skill refreshes it.\n\n")
+        al = f"python3 {Path(__file__).resolve()}"
+        intro = ("The agent-loop plugin generated this brief for the project this session runs in. It is current as of "
+                 f"session start: to refresh it, run `{al} brief`. When the user asks how a sprint run is going, run "
+                 f"`{al} status` (the latest run; add a run id for another, `--json` for all the data) and answer from it.\n\n")
         context = intro + trim_brief(text, a.max_chars)
         if "cursor_version" in event:
             print(json.dumps({"additional_context": context}))

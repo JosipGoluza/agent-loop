@@ -175,7 +175,10 @@ class TrelloBareLayoutTest(Base):
 
     def test_hook_output_and_silence_outside_project(self):
         out = json.loads(self.run_cli("brief", "--hook"))
-        self.assertIn("Project brief: proj", out["hookSpecificOutput"]["additionalContext"])
+        context = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Project brief: proj", context)
+        self.assertIn("agentloop.py status`", context)   # how to answer "how is the run going?" with no skill
+        self.assertIn("agentloop.py brief`", context)    # and how to refresh the brief
         os.chdir(self.tmp)
         self.assertEqual(self.run_cli("brief", "--hook"), "")
 
