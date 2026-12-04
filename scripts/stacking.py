@@ -16,7 +16,8 @@ follows. A combine finding is shown, not a stop. A ticket that fails stops its s
 
 - the resolve agent could not resolve the conflicts: the rebase is aborted, the user rebases;
 - its checks fail: the branch is left as it is, and the handoff says so (`checksFailed:`,
-  `resolved:`), so that the next `build` checks it again;
+  `resolved:`), so that the next `build` checks it again; `belowWas:` (the tip of the ticket
+  below before this build rebased it) also stays until the ticket is built;
 - the combine review itself failed: the next `build` retries it.
 
 Nothing is resumed: `build` runs from the start each time, and tickets that already sit on the
@@ -94,14 +95,16 @@ NO_EDITOR = {"GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"}
 def own_commits(wt: str | Path, t: dict, onto: str = "") -> list[str] | None:
     """A ticket's own commits, oldest first: its handoff `commit:` and every commit after it.
     When the developer rebased it by hand, that commit is gone: then they are the commits on top
-    of `onto`, if it sits on it, else on top of the branch it does sit on. [] when it has none yet
-    (staged only); None when unknown."""
+    of `onto`, if it sits on it, else on top of the tip the ticket below had before this build
+    rewrote it, else on top of the branch it does sit on. [] when it has none yet (staged only);
+    None when unknown."""
     c = t.get("commit") or ""
     if not c:
         return []
     if rev(wt, c) and is_ancestor(wt, c, "HEAD"):
         return out(wt, "rev-list", "--reverse", "--first-parent", f"{c}^..HEAD").splitlines() or None
-    for below in (onto, t.get("sitsOn") or ""):  # `sitsOn`: the branch ship found under it (`sits_on`)
+    # `belowWas`: its parent's tip before this build (`build`); `sitsOn`: the branch ship found under it (`sits_on`)
+    for below in (onto, t.get("belowWas") or "", t.get("sitsOn") or ""):
         commit = rev(wt, below) if below else ""
         if commit and is_ancestor(wt, commit, "HEAD"):
             return out(wt, "rev-list", "--reverse", "--first-parent", f"{commit}..HEAD").splitlines() or None
@@ -478,8 +481,11 @@ class Builder:
             return [], stop
         own = own_commits(wt, t, onto)
         if own is None:
-            return [], (f"its handoff commit {t.get('commit', '')[:12]} is no longer on its branch, and the branch does "
-                        f"not sit on {onto}, so its own commits are unknown. Rebase it onto {onto} by hand and run ship again.")
+            was = t.get("belowWas") or ""
+            where = (f"sits neither on {onto} nor on {was[:12]}, where {onto} was before this ship rebuilt it"
+                     if was and was != rev(wt, onto) else f"does not sit on {onto}")
+            return [], (f"its handoff commit {t.get('commit', '')[:12]} is no longer on its branch, and the branch {where}, "
+                        f"so its own commits are unknown. Rebase it onto {onto} by hand and run ship again.")
         if own and own[0] != t.get("commit"):  # rebased by hand: its first own commit is the new handoff commit
             theirs = refs_inside(wt, f"{own[0]}^", t["branch"])
             if theirs:  # not its own commits: squashing or moving them would rewrite another branch's work
@@ -581,11 +587,17 @@ class Builder:
             stopped = None
             prev = ""
             mine = {self.trunk} | {t["branch"] for t in s["tickets"]}
+            was = {t["branch"]: rev(t["worktree"], "HEAD") for t in s["tickets"] if Path(t["worktree"]).is_dir()}
+            for t in s["tickets"]:  # before anything is rebased: a build that stops early must not lose it
+                if not t.get("belowWas") and was.get(t["parent"]):
+                    t["belowWas"] = was[t["parent"]]
+                    self.note(t, "belowWas", t["belowWas"])
             for t in s["tickets"]:
                 if stopped:
                     t.update(status="waiting", reason=f"waits for {self.ref(stopped)}")
                     continue
                 wt = t["worktree"]
+                t["belowWas"] = t.get("belowWas") or ""
                 onto = onto_for(t, self.trunk, s["anchor"])
                 ahead = 0 if t["parent"] in mine else unpushed(wt, t["parent"])
                 if ahead:
@@ -602,6 +614,8 @@ class Builder:
                     error = self.commit_staged(t)
                     r = {"status": "stopped", "reason": f"the commit failed: {error}"} if error else {"status": "built"}
                 t.update(r)
+                if r["status"] == "built":
+                    self.note(t, "belowWas", None)  # the parent's old tip is only needed until this ticket sits on the new one
                 if r["status"] == "built" and Path(wt).is_dir():
                     self.risk(t, onto)
                 t["commit"] = out(wt, "rev-parse", "HEAD") if Path(wt).is_dir() else ""

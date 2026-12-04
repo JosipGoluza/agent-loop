@@ -173,6 +173,46 @@ class ShipStackTest(unittest.TestCase):
         out = self.stack("plan")
         self.assertEqual([(x["id"], x["commits"]) for x in out["squash"]], [("3", 2)])
 
+    def test_a_ticket_squashed_by_hand_follows_the_ticket_below_when_the_build_moves_it(self):
+        """#3 sits on #2; the developer squashed #3 by hand, so its handoff commit is gone. The trunk
+        moved, so the build rebuilds #1 and #2 first: #3's own commits are those on #2's old tip."""
+        self.finished(["1", "2", "3"])
+        self.stack("build")
+        wt3, wt2 = str(self.worktree("3")), str(self.worktree("2"))
+        old2 = git("-C", wt2, "rev-parse", "HEAD")
+        Path(wt3, "more.py").write_text("m = 1\n")
+        git("-C", wt3, "add", "more.py")
+        git("-C", wt3, "commit", "-qm", "fix: more")
+        git("-C", wt3, "reset", "-q", "--soft", "feat/2-two")
+        git("-C", wt3, "commit", "-qm", "feat: ticket 3, squashed")
+        (self.clone / "main.py").write_text("m = 0\n")
+        git("-C", str(self.clone), "add", "main.py")
+        git("-C", str(self.clone), "commit", "-qm", "trunk moved")
+        git("-C", str(self.clone), "push", "-q", "origin", "main")
+        out = self.stack("build")
+        s = out["stacks"][0]
+        self.assertEqual([t["status"] for t in s["tickets"]], ["built"] * 3, s["tickets"])
+        new2 = git("-C", wt2, "rev-parse", "HEAD")
+        self.assertNotEqual(new2, old2)
+        self.assertEqual(git("-C", wt3, "rev-parse", "HEAD^"), new2)
+        self.assertEqual(git("-C", wt3, "log", "--format=%s", "feat/2-two..HEAD"), "feat: ticket 3, squashed")
+        self.assertEqual(git("-C", wt3, "diff", "--name-only", "feat/2-two", "HEAD"), "more.py\nt3.py")
+        self.assertTrue(Path(wt3, "main.py").is_file())
+        self.assertIn(f"commit: {git('-C', wt3, 'rev-parse', 'HEAD')}", (self.state / "handoffs" / "3.md").read_text())
+
+    def test_own_commits_are_unknown_when_nothing_below_is_in_the_history(self):
+        self.finished(["1", "2", "3"])
+        self.stack("build")
+        wt3 = str(self.worktree("3"))
+        handoff = git("-C", wt3, "rev-parse", "HEAD")
+        git("-C", wt3, "commit", "-q", "--amend", "-m", "feat: ticket 3, reworded")
+        git("-C", wt3, "rebase", "-q", "--onto", "origin/main", "feat/2-two")  # on none of the refs offered
+        t = {"commit": handoff, "sitsOn": "feat/2-two", "belowWas": git("-C", wt3, "rev-parse", "feat/1-one")}
+        self.assertIsNone(stacking.own_commits(wt3, t, "feat/2-two"))
+        builder = stacking.Builder({}, {"base": "main"}, self.state, self.state / "runs" / "x", None)
+        _, why = builder.prepare({**t, "id": "3", "worktree": wt3, "branch": "feat/3-three"}, "feat/2-two")
+        self.assertIn(f"sits neither on feat/2-two nor on {t['belowWas'][:12]}, where feat/2-two was before", why)
+
     def conflicting(self):
         """Tickets 1 and 3 both change a.py, each in its one handoff commit; 3 finishes last, so it
         goes on top of 1."""
