@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -425,6 +426,67 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(runner.liveness(run.dir, run.state(), interval=5), "quiet")
         self.assertIn("quiet: no change for 11 min", runner.status_text({**run.state(), "liveness": "quiet", "quietMinutes": 11}))
 
+    def _block(self, run, label_of, request, waiting_for=1):
+        """An adapter that runs `sleep` for the named stages, so a stop has a real process to end.
+        `request()` runs once `waiting_for` of those processes are in the live set."""
+        import adapters
+        fake = FakeAdapter()
+        asked = threading.Event()
+
+        def adapter(**kw):
+            name = Path(kw["log_path"]).name
+            tid, label = name.split(".")[:2]
+            if label_of(tid, label):
+                if not asked.is_set():
+                    asked.set()
+
+                    def ask():
+                        for _ in range(150):
+                            if adapters.live.count() >= waiting_for:
+                                request()
+                                return
+                            time.sleep(0.02)
+                        request()  # ask anyway: a missed wait should still end the sleep
+
+                    threading.Thread(target=ask, daemon=True).start()
+                adapters.run(["sleep", "30"], self.tmp, 60, Path(kw["log_path"]))
+            return fake(**kw)
+
+        return adapter
+
+    def test_stopping_the_run_ends_its_agents_and_resume_continues(self):
+        run = self.make_run(["1", "3"])
+        summary = self.execute(run, self._block(
+            run, lambda tid, label: label == "implement",
+            lambda: (run.dir / "stop.json").write_text(json.dumps({"tickets": None})), waiting_for=2))
+        self.assertIs(summary.get("stopped"), True)  # the run itself stopped: not a finished run with a stopped ticket
+        self.assertIsNone(run.state().get("finished"))
+        self.assertEqual(run.state()["tickets"]["1"]["status"], "stopped")
+        self.assertEqual(run.state()["tickets"]["3"]["status"], "stopped")
+        self.assertEqual(run.state()["tickets"]["1"]["why"], "the run was stopped")
+        self.assertFalse((run.dir / "1.implement.json").is_file())  # the killed stage is run again on resume
+        self.assertTrue((run.dir / "1.plan.json").is_file())
+        self.assertEqual(self.beat_threads(), [])
+        again = runner.Run.load(run.dir)
+        done = self.execute(again, FakeAdapter())
+        self.assertEqual(sorted(r["ref"] for r in done["ready"]), ["#1", "#3"])
+        self.assertTrue(run.state().get("finished"))
+
+    def test_stopping_one_ticket_lets_the_other_finish(self):
+        run = self.make_run(["1", "3"])
+        summary = self.execute(run, self._block(
+            run, lambda tid, label: tid == "1" and label == "implement",
+            lambda: (run.dir / "stop.json").write_text(json.dumps({"tickets": ["1"]}))))
+        self.assertEqual([s["ref"] for s in summary["stopped"]], ["#1"])
+        self.assertEqual([r["ref"] for r in summary["ready"]], ["#3"])
+        self.assertTrue(run.state().get("finished"))
+        self.assertEqual(run.state()["tickets"]["1"]["why"], "stopped")
+        self.assertFalse((run.dir / "1.implement.json").is_file())
+        self.assertNotIn("#1", [n["ref"] for n in summary["needsHuman"]])
+        again = runner.Run.load(run.dir)
+        done = self.execute(again, FakeAdapter())
+        self.assertEqual(sorted(r["ref"] for r in done["ready"]), ["#1", "#3"])
+
     def test_a_resume_starts_a_fresh_heartbeat(self):
         run = self.make_run(["3"])
         run.heartbeat_seconds = 0.02
@@ -505,6 +567,8 @@ class RunCommandTest(unittest.TestCase):
         with redirect_stdout(status):
             al.main(["status"])
         self.assertIn("Ready to ship: #1", status.getvalue())
+        with self.assertRaises(SystemExit):  # a finished run is not stopped again
+            al.main(["stop"])
         raw = io.StringIO()
         with redirect_stdout(raw):
             al.main(["status", "--json"])
@@ -514,6 +578,62 @@ class RunCommandTest(unittest.TestCase):
             al.main(["move", "1", "Done"])
         tickets = json.loads((self.clone / ".git" / "agent-loop" / "tickets.json").read_text())
         self.assertEqual(tickets[0]["status"], "Done")
+
+    def test_the_stop_command_ends_the_run_and_resume_continues(self):
+        import adapters
+        fake = FakeAdapter()
+        alive = threading.Event()
+
+        def adapter(**kw):
+            if Path(kw["log_path"]).name.startswith("1.implement"):
+                def ready():
+                    for _ in range(150):
+                        if adapters.live.count():
+                            alive.set()
+                            return
+                        time.sleep(0.02)
+                threading.Thread(target=ready, daemon=True).start()
+                adapters.run(["sleep", "30"], self.tmp, 60, Path(kw["log_path"]))
+            return fake(**kw)
+
+        self.adapters.run_agent = adapter
+        prev = runner.arm_stop_signal()  # the run is on another thread, so it cannot arm this itself
+        errors: list = []
+
+        def go():
+            try:
+                with redirect_stdout(io.StringIO()):
+                    al.main(["run", "1"])
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        thread = threading.Thread(target=go)
+        thread.start()
+        try:
+            self.assertTrue(alive.wait(10), "the implementer never started")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                al.main(["stop"])
+            self.assertIn('"stopping": "all"', out.getvalue())
+            thread.join(10)
+        finally:
+            if prev is not None:
+                signal.signal(signal.SIGUSR1, prev)
+        self.assertFalse(thread.is_alive(), "the run did not stop")
+        self.assertEqual(errors, [])
+        runs = self.clone / ".git" / "agent-loop" / "runs"
+        run_dir = max(runs.iterdir(), key=lambda p: (p / "run.json").stat().st_mtime)
+        state = json.loads((run_dir / "run.json").read_text())
+        self.assertIsNone(state.get("finished"))
+        self.assertEqual(state["tickets"]["1"]["status"], "stopped")
+        self.assertFalse((run_dir / "1.implement.json").is_file())
+        self.adapters.run_agent = FakeAdapter()
+        resumed = io.StringIO()
+        with redirect_stdout(resumed):
+            al.main(["run", "--resume", run_dir.name])
+        printed = resumed.getvalue()
+        done = json.loads(printed[printed.index('{\n  "run"'):])
+        self.assertEqual([r["ref"] for r in done["ready"]], ["#1"])
 
 
 def git(*args):

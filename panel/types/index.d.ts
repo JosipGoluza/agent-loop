@@ -53,6 +53,7 @@ export type Liveness = 'running' | 'quiet' | 'stopped' | 'finished'
 export type Snapshot = {
   runId: string
   liveness: Liveness
+  planOnly: boolean // a --plan run: the build has not started
   startedMs: number
   lastChangeMs: number // run.json, log.txt or an agent log last written
   finishedMs: number | null
@@ -63,6 +64,7 @@ export type Snapshot = {
   counts: { ready: number; needsHuman: number; deferred: number }
   tickets: TicketRow[]
   usage: Usage // the finished agents of the run, summed
+  estimateMs: number | null // time left, from the median stage durations of recent finished runs; null with no history
   log: string[]
 }
 
@@ -71,14 +73,51 @@ export type Snapshot = {
 // What the person opened: a ticket of the run, or one agent call of a ticket.
 export type NavItem = { kind: 'ticket'; id: string } | { kind: 'agent'; id: string; label: string }
 
+export type Place = 'board' | 'runs' | 'run' | 'ship'
+
 export type Nav = {
-  stack: NavItem[] // empty: the run screen; the last item is the one shown
+  place: Place // 1–4: board, runs, the run, ship
+  stack: NavItem[] // empty on the run screen: the run; the last item is the one shown
   focus: Record<string, string> // screen key -> the key of the row focused there
   filter: string // tickets whose id, ref or name hold it
   filtering: boolean // the filter field is open
   help: boolean // the help overlay is open
   expanded: boolean // an agent's whole prompt shows, not its first lines
+  pending: string | null // an action id waiting for its confirming second press
+  notice: string // the last action's confirmation or result
+  selected: string[] // ticket ids marked on the board or the ship screen
+  viewRun: string | null // a past run opened from Runs; null is the newest
+  findings: boolean // the recurring-findings overlay is open
 }
+
+// The factory screens, read from the CLI on a slow cadence and cached.
+export type BoardColumn = 'Ready' | 'Blocked' | 'In a run' | 'Needs you' | 'Ready to ship'
+
+export type BoardCard = { id: string; ref: string; name: string; column: BoardColumn; reason: string }
+
+export type PastRun = {
+  id: string
+  outcome: string // finished, stopped, running, ...
+  startedMs: number
+  durationMs: number
+  costUsd: number | null
+  tickets: number
+  ready: number
+  needsYou: number
+}
+
+export type ShipCard = {
+  id: string
+  ref: string
+  title: string
+  commit: string // the commit message, first line
+  risk: string
+  stack: string // which stack, and its place in it: "1 of 3"
+  pr: string // set once it has been shipped
+  status: string // ready or shipped
+}
+
+export type Factory = { board: BoardCard[]; runs: PastRun[]; ship: ShipCard[]; at: number }
 
 // --- detail of one opened item, read when it is opened and on each refresh while it shows ---
 
@@ -141,6 +180,12 @@ export type Detail = TicketDetail | AgentDetail
 
 declare module 'claude-code' {
   interface PluginState {
-    'agent-loop': { snapshot: Shaped<Snapshot | null>; nav: Shaped<Nav>; detail: Shaped<Detail | null> }
+    'agent-loop': {
+      snapshot: Shaped<Snapshot | null>
+      nav: Shaped<Nav>
+      detail: Shaped<Detail | null>
+      factory: Shaped<Factory | null>
+      findings: Shaped<string>
+    }
   }
 }

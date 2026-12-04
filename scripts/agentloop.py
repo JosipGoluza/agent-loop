@@ -35,6 +35,8 @@ Commands:
                                     the loop over the ids (default: every ready ticket); --plan stops
                                     after planning (--resume RUN --build carries on with those plans);
                                     --detach runs it in the background
+    stop [RUN] [--ticket ID]        stop a run, or one ticket's chain. The runner ends those agents
+                                    and the run stays resumable (`run --resume`)
     status [RUN] [--json]           where a run is (default: the latest)
     findings [--runs N] [--json]    review findings that recur across recent runs, to fix at the source
     ingest PATH ... [--kind K] [--title T] [--date D] [--id ID]
@@ -59,6 +61,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1591,6 +1594,65 @@ def cmd_stack(a) -> None:
          "tickets": [{"ref": t.ref(x["id"]), **{k: x[k] for k in keep if k in x}} for x in s["tickets"]]} for s in stacks]}, indent=2))
 
 
+def _write_stop(run_dir: Path, tickets: list[str] | None) -> None:
+    """The request the runner's watcher reads. A whole-run stop replaces a ticket stop; a second
+    ticket is added. The file is replaced atomically, and the watcher renames it away as it reads."""
+    path = run_dir / "stop.json"
+    prev = None
+    if path.is_file():
+        try:
+            prev = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            prev = None
+    if tickets is None or (isinstance(prev, dict) and prev.get("tickets") is None and prev):
+        req: dict = {"tickets": None}
+    else:
+        have = prev.get("tickets") if isinstance(prev, dict) else None
+        req = {"tickets": sorted({*(str(t) for t in (have or [])), *tickets})}
+    tmp = path.with_name("stop.json.tmp")
+    tmp.write_text(json.dumps(req))
+    tmp.replace(path)
+
+
+def cmd_stop(a) -> None:
+    """Stop a run, or one ticket's chain, by asking the runner. It ends those agent processes,
+    marks the tickets stopped, and leaves the run resumable. It does not edit a run whose runner
+    is already gone: that run is already stopped."""
+    import runner
+    p = require_project(a.config)
+    d = runs_dir(p)
+    runs = [x.name for x in sorted((x for x in d.iterdir() if (x / "run.json").is_file()) if d.is_dir() else [],
+                                   key=lambda x: (x / "run.json").stat().st_mtime)]
+    if not runs:
+        raise SystemExit("No runs yet.")
+    run_id = a.run or runs[-1]
+    path = d / run_id / "run.json"
+    if not path.is_file():
+        raise SystemExit(f"No run {run_id}; runs: {', '.join(runs[-5:])}")
+    state = json.loads(path.read_text())
+    live = runner.liveness(path.parent, state)
+    if live == "finished":
+        raise SystemExit(f"Run {run_id} has finished.")
+    if live == "stopped" or not runner.pid_alive(state.get("pid")):
+        raise SystemExit(f"Run {run_id} is already stopped. Resume with `agentloop.py run --resume {run_id} --detach`.")
+    tickets = None
+    if a.ticket:
+        tid = tracker_for(p).norm_id(a.ticket)
+        known = state.get("tickets") or {}
+        if tid not in known:
+            raise SystemExit(f"Ticket {a.ticket} is not in run {run_id}.")
+        st = known[tid]
+        if st.get("stage") in ("done", "stopped", "planned") and st.get("status") in ("ready", "needs-human", "deferred", "stopped", "planned"):
+            raise SystemExit(f"{st.get('ref', tid)} has already finished ({st.get('status') or st.get('stage')}).")
+        tickets = [tid]
+    _write_stop(path.parent, tickets)
+    try:
+        os.kill(int(state["pid"]), signal.SIGUSR1)  # wakes the watcher; the file is what it acts on
+    except OSError as e:
+        raise SystemExit(f"Could not signal the runner ({state.get('pid')}): {e}") from e
+    print(json.dumps({"run": run_id, "stopping": "all" if tickets is None else tickets[0]}))
+
+
 def cmd_status(a) -> None:
     import runner
     p = require_project(a.config)
@@ -1752,6 +1814,8 @@ def main(argv: list[str] | None = None) -> None:
     x = sub.add_parser("run"); x.add_argument("ids", nargs="*"); x.add_argument("--plan", action="store_true")
     x.add_argument("--force", action="store_true"); x.add_argument("--resume"); x.add_argument("--detach", action="store_true")
     x.add_argument("--build", action="store_true", help="with --resume: carry a --plan run on into implementation"); x.set_defaults(fn=cmd_run)
+    x = sub.add_parser("stop", help="stop a run, or one ticket's chain; the run stays resumable")
+    x.add_argument("run", nargs="?"); x.add_argument("--ticket", help="stop this ticket only"); x.set_defaults(fn=cmd_stop)
     x = sub.add_parser("stack", help="internal, for the ship skill: build the PR stacks of the ready tickets")
     x.add_argument("action", choices=["plan", "build", "verify"])
     x.add_argument("ids", nargs="*", help="the tickets; for verify, the `built` file of stack build")

@@ -66,6 +66,25 @@ One engine and four skills. Released together with the reworked panel.
   An agent shows its tool, model, time, tokens, cost and exit code, a live feed of its tool calls
   and messages, its answer and its prompt (`p` shows all of it). A narrow pane leaves out cost,
   then tokens, then the context bar, then the model, before it cuts a name.
+- **`agentloop.py stop [run] [--ticket ID]`** stops the whole run, or one ticket's chain. The
+  runner ends those agent processes, marks the tickets stopped, and does not finish the run, so
+  `run --resume` continues it. Stopping one ticket lets the others finish.
+- **The panel acts only through the CLI, and confirms first.** `x` stops the run, `s` the focused
+  ticket, `r` resumes a stopped run, `g` builds a planned one, `t` retries a failed handoff, `m`
+  marks a ticket ready, and `f` shows findings that recur (including where to fix them). The
+  second press runs it. The panel never edits a run file.
+- **The band is one line when it has one row:** progress, the busiest ticket, how many need you,
+  and how long the run has gone. It turns warning when a ticket needs you, and keeps a line per
+  ticket when it is given more rows. One notification when a ticket newly needs you, and one when
+  the run finishes; a session that opens onto that state is not announced. A finished or stopped
+  run leaves the band after half an hour.
+- **Board, Runs and Ship.** `1`–`4` switch screens. The Board groups tickets into Ready, Blocked,
+  In a run, Needs you and Ready to ship; `v` or Enter selects, `g` starts a sprint on the
+  selection and `p` plans only. Runs lists past runs (outcome, duration, cost) and opens one.
+  Ship lists ready tickets with the commit message, risk and stack order, and asks Claude to ship
+  them (`ship #825`); shipped tickets show their pull request. The header and the one-line band
+  show the time left: the longest open ticket, from the median duration of each stage in recent
+  finished runs. With no history, no estimate.
 
 ### Fixed
 

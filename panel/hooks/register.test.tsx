@@ -41,6 +41,9 @@ type Fixture = {
   others: Record<string, string> // files outside the run folder, by absolute path
   stat: string // what git diff --stat prints for a worktree
   hasRun: boolean // the run folder exists yet
+  planOnly: boolean
+  cli: Record<string, { stdout: string; exitCode?: number; stderr?: string }> // agentloop.py args -> answer
+  history: { id: string; started: string; finished: string | null; mtimeMs: number; files: { name: string; mtimeMs: number; body?: string }[] }[]
 }
 
 function fixture(): Fixture {
@@ -79,6 +82,9 @@ function fixture(): Fixture {
     others: {},
     stat: '',
     hasRun: true,
+    planOnly: false,
+    cli: {},
+    history: [],
   }
 }
 
@@ -90,6 +96,7 @@ function runJson() {
     started: '2026-10-27T11:32:32',
     finished: fx.finished,
     pid: 4242,
+    ...(fx.planOnly ? { planOnly: true } : {}),
     agents: { default: 'claude', review: 'codex' },
     prepared: ['824', '825', '826', '827'].map(id => ({ id, worktree: `/w/${id}`, branch: `feat/${id}`, base: 'origin/main' })),
     tickets: fx.tickets,
@@ -102,6 +109,9 @@ let reads: { name: string; offset?: number; length?: number }[] = [] // what the
 let copied: string[] = [] // what the panel put on the clipboard
 let diffs: string[] = [] // what each git diff --stat compared against
 let opens = 0 // how often the panel opened its pane
+let cli: string[][] = [] // agentloop.py argv the panel ran
+let notes: string[] = [] // notifications it raised
+let prompts: string[] = [] // prompts it handed to Claude
 
 // Returns the mocked clock: advancing it fires the panel's refresh timer.
 function project(on: any) {
@@ -110,6 +120,17 @@ function project(on: any) {
   on('process.run', (_: unknown, e: any) => {
     const argv: string[] = e.argv
     if (argv[0] === 'kill') return { value: { exitCode: fx.pidAlive ? 0 : 1, stdout: '', stderr: '' } }
+    const script = argv.findIndex((a: string) => String(a).endsWith('agentloop.py'))
+    if (script >= 0) {
+      const args = argv.slice(script + 1)
+      cli.push(args)
+      const hit = fx.cli[args.join(' ')]
+      if (hit) return { value: { exitCode: hit.exitCode ?? 0, stdout: hit.stdout, stderr: hit.stderr ?? '' } }
+      const sub = args[0]
+      if (sub === 'stack') return { value: { exitCode: 1, stdout: '', stderr: 'no ready tickets' } }
+      const stdout = sub === 'findings' ? 'No finding recurred across the last 0 run(s).\n' : sub === 'tickets' || sub === 'handoffs' ? '[]\n' : '{}\n'
+      return { value: { exitCode: 0, stdout, stderr: '' } }
+    }
     if (argv.includes('--shortstat')) return { value: { exitCode: 0, stdout: ' 3 files changed, 120 insertions(+), 4 deletions(-)\n', stderr: '' } }
     if (argv.includes('merge-base')) return { value: { exitCode: 0, stdout: 'f0rk000\n', stderr: '' } }
     if (argv.includes('--stat')) {
@@ -130,9 +151,24 @@ function project(on: any) {
     return { value: { isCopied: true } }
   })
   on('ui.toast', () => ({ value: undefined }))
+  on('ui.notify', (_: unknown, e: any) => {
+    notes.push(e.text)
+    return { value: { isSent: true, channel: 'test' } }
+  })
+  on('prompt.submit', (_: unknown, e: any) => {
+    const text = typeof e?.text === 'string' ? e.text : ''
+    prompts.push(text || Object.keys(e ?? {}).join(','))
+    return { text: text || 'submitted' }
+  })
   on('fs.exists', (_: unknown, e: any) => ({ value: e.path === `${STATE}/config.json` || e.path === `${STATE}/runs` }))
   on('fs.list', (_: unknown, e: any) => {
-    if (e.path === `${STATE}/runs`) return { value: fx.hasRun ? [entry('20261027-113232', START, 'dir')] : [] }
+    if (e.path === `${STATE}/runs`) {
+      const runs = fx.hasRun ? [entry('20261027-113232', START, 'dir')] : []
+      for (const h of fx.history) runs.push(entry(h.id, h.mtimeMs, 'dir'))
+      return { value: runs }
+    }
+    const past = fx.history.find(h => e.path === `${STATE}/runs/${h.id}`)
+    if (past) return { value: past.files.map(f => entry(f.name, f.mtimeMs)) }
     const files = Object.entries(fx.files).map(([name, mtime]) => entry(name, mtime))
     if (fx.beatAgeMs !== null) files.push(entry('heartbeat.json', clock.now() - fx.beatAgeMs))
     return { value: files }
@@ -140,6 +176,14 @@ function project(on: any) {
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: fx.files['run.json'], isLink: false } }))
   on('fs.read', (_: unknown, e: any) => {
     if (e.path in fx.others) return { value: fx.others[e.path] }
+    const past = fx.history.find(h => e.path.startsWith(`${STATE}/runs/${h.id}/`))
+    if (past) {
+      const name = e.path.slice(`${STATE}/runs/${past.id}/`.length)
+      if (name === 'run.json') return { value: JSON.stringify({ id: past.id, started: past.started, finished: past.finished, tickets: {} }) }
+      const file = past.files.find(f => f.name === name)
+      if (file?.body !== undefined) return { value: file.body }
+      return { deny: 'ENOENT' }
+    }
     if (e.path === `${RUN}/run.json`) return { value: runJson() }
     if (e.path === `${RUN}/log.txt`) return { value: fx.log.join('\n') + '\n' }
     const name = e.path.slice(RUN.length + 1)
@@ -161,6 +205,9 @@ async function start($: any, on: any, change?: (f: Fixture) => void) {
   copied = []
   diffs = []
   opens = 0
+  cli = []
+  notes = []
+  prompts = []
   change?.(fx)
   const clock = project(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
@@ -678,7 +725,7 @@ test('? lists exactly the keys that work on the screen shown', async ($, on) => 
   expect(listed).toMatch(/\/ +filter tickets/)
   expect(listed).not.toMatch(/back|copy/)
   const bar = (await ui.findAll({ type: 'Button' })).map((b: any) => b.key).filter((k: string) => k.startsWith('key-'))
-  expect(bar).toEqual(['key-down', 'key-up', 'key-filter', 'key-help']) // every hotkey in the bar is in the help
+  expect(bar).toEqual(['key-down', 'key-up', 'key-filter', 'key-place-board', 'key-place-runs', 'key-place-run', 'key-place-ship', 'key-stop-run', 'key-findings', 'key-help'])
 
   await ui.press({ key: 't:824' }) // opening a screen closes the help
   expect(await text(ui, /^Keys · /)).toBeUndefined()
@@ -748,6 +795,14 @@ test('Escape undoes one layer at a time, help, filter field, screen, filter, the
   n = escaped(n)!
   expect(n.filter).toBe('')
   expect(escaped(n)).toBeUndefined() // nothing left: the pane closes as usual
+  n = escaped({ ...EMPTY, pending: 'stop-run', notice: 'press x again to stop the run' })!
+  expect(n.pending).toBeNull()
+  expect(n.notice).toBe('')
+  n = escaped({ ...EMPTY, findings: true })!
+  expect(n.findings).toBe(false)
+  n = escaped({ ...EMPTY, viewRun: '20261027-100000' })!
+  expect(n.place).toBe('runs')
+  expect(n.viewRun).toBeNull()
 })
 
 test('an open agent is read again only when its files change', async ($, on) => {
@@ -802,4 +857,241 @@ test('a stopped run that is resumed opens the pane again', async ($, on) => {
   fx.pidAlive = true // run --resume
   await clock.advance(5000)
   expect(opens).toBe(1)
+})
+
+// --- actions, the one-line band, and the factory screens (PNL-7, PNL-8, PNL-9) ----------------
+
+test('stopping the run or one ticket asks, then runs the stop command', async ($, on) => {
+  await start($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'key-stop-run' })
+  expect(cli).toEqual([])
+  expect(await text(ui, /press x again to stop the run/)).toBeDefined()
+  await ui.press({ key: 'key-stop-run' })
+  expect(cli).toEqual([['stop', '20261027-113232']])
+  expect(await text(ui, /^Stopping the run$/)).toBeDefined()
+
+  await ui.press({ key: 'key-down' }) // #824, still running
+  await ui.press({ key: 'key-stop-ticket' })
+  expect(await text(ui, /press s again to stop #824/)).toBeDefined()
+  await ui.press({ key: 'key-stop-ticket' })
+  expect(cli[1]).toEqual(['stop', '20261027-113232', '--ticket', '824'])
+  expect(await text(ui, /^Stopping #824$/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('a stopped run resumes, and a failed handoff retries, after a second press', async ($, on) => {
+  await start($, on, f => {
+    f.beatAgeMs = 60_000
+    f.pidAlive = false
+    f.tickets['824'] = { ref: '#824', name: 'Show runs without reading their payload', stage: 'handoff', why: 'handoff failed: checks', risk: 'high' }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'key-resume' })
+  await ui.press({ key: 'key-resume' })
+  expect(cli.at(-1)).toEqual(['run', '--resume', '20261027-113232', '--detach'])
+  await ui.press({ key: 'key-down' })
+  await ui.press({ key: 'key-retry-handoff' })
+  expect(await text(ui, /press t again to retry the handoff of #824/)).toBeDefined()
+  await ui.press({ key: 'key-retry-handoff' })
+  expect(cli.at(-1)).toEqual(['run', '--resume', '20261027-113232', '--detach'])
+  await ui.unmount()
+})
+
+test('a planned run builds after a second press', async ($, on) => {
+  await start($, on, f => {
+    f.planOnly = true
+    f.finished = '2026-10-27T11:39:00'
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'key-build' })
+  await ui.press({ key: 'key-build' })
+  expect(cli).toEqual([['run', '--resume', '20261027-113232', '--build', '--detach']])
+  await ui.unmount()
+})
+
+test('mark ready confirms, then marks the ticket', async ($, on) => {
+  await start($, on, f => {
+    f.tickets['824'] = { ref: '#824', name: 'Show runs without reading their payload', stage: 'done', status: 'needs-human', why: 'a reviewer disagreed' }
+    f.cli['mark 824 ready'] = { stdout: '824 -> ready\n' }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'key-down' })
+  await ui.press({ key: 'key-mark-ready' })
+  await ui.press({ key: 'key-mark-ready' })
+  expect(cli.at(-1)).toEqual(['mark', '824', 'ready'])
+  expect(await text(ui, /^824 -> ready$/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('findings shows the CLI text, including where to fix it, without a confirmation', async ($, on) => {
+  await start($, on, f => {
+    f.cli['findings'] = { stdout: '- names: 2 tickets (confirmed; standards)\n  fix at the source: a REVIEW.md or AGENTS.md rule, or a lint rule if it is mechanical\n' }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'key-findings' })
+  expect(cli).toEqual([['findings']])
+  expect(await text(ui, /^Findings that recur$/)).toBeDefined()
+  expect(await text(ui, /fix at the source/)).toMatch(/REVIEW\.md/)
+  await ui.unmount()
+})
+
+test('the board selects tickets and starts or plans them; ship asks Claude', async ($, on) => {
+  await start($, on, f => {
+    f.cli['tickets --all'] = {
+      stdout: JSON.stringify([
+        { id: '900', ref: '#900', name: 'Ready one', status: 'ready', reason: '' },
+        { id: '901', ref: '#901', name: 'Blocked one', status: 'blocked', reason: 'waiting on #900' },
+      ]),
+    }
+    f.cli['handoffs'] = {
+      stdout: JSON.stringify([
+        { id: '825', status: 'ready', title: 'Filter runs', risk: 'high', body: '## Commit message\nfilter the runs list\n\n## Decisions\n- keep the index\n' },
+        { id: '826', status: 'needs-human', title: 'Export runs', body: '' },
+        { id: '830', status: 'shipped', title: 'Old one', pr: 'https://github.com/acme/repo/pull/12', body: '' },
+      ]),
+    }
+    f.cli['stack plan'] = { stdout: JSON.stringify({ stacks: [{ tickets: [{ id: '825' }] }] }) }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'key-place-board' })
+  expect(await text(ui, /^Ready /)).toMatch(/Ready/)
+  expect(await text(ui, /#901/)).toMatch(/waiting on #900/)
+  expect(await text(ui, /#824/)).toMatch(/Show runs/)
+  expect(await text(ui, /^Needs you /)).toBeDefined()
+  expect(await text(ui, /^Ready to ship /)).toBeDefined()
+
+  await ui.press({ key: 'b:900' })
+  await ui.press({ key: 'b:901' })
+  await ui.press({ key: 'key-start' })
+  expect(cli.some(a => a[0] === 'run')).toBe(false)
+  await ui.press({ key: 'key-start' })
+  expect(cli.at(-1)).toEqual(['run', '900', '901', '--detach'])
+
+  await ui.press({ key: 'key-plan' })
+  await ui.press({ key: 'key-plan' })
+  expect(cli.at(-1)).toEqual(['run', '900', '901', '--plan', '--detach'])
+
+  await ui.press({ key: 'key-place-ship' })
+  expect(await text(ui, /#825/)).toMatch(/1 of 1/)
+  expect(await text(ui, /#825/)).toMatch(/high risk/)
+  expect(await text(ui, /#825/)).toMatch(/filter the runs list/)
+  expect(await text(ui, /#830/)).toMatch(/https:\/\/github.com\/acme\/repo\/pull\/12/)
+  await ui.press({ key: 'key-ship' })
+  await ui.press({ key: 'key-ship' })
+  expect(prompts).toEqual(['ship #825'])
+  expect(await text(ui, /Asked Claude to ship #825/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('runs lists past runs and opens one', async ($, on) => {
+  await start($, on, f => {
+    const t0 = at('10:00:00')
+    f.history = [
+      {
+        id: '20261027-100000',
+        started: '2026-10-27T10:00:00',
+        finished: '2026-10-27T10:20:00',
+        mtimeMs: t0,
+        files: [
+          { name: 'run.json', mtimeMs: t0 },
+          { name: '1.plan.json', mtimeMs: t0, body: JSON.stringify({ usage: { costUsd: 1.5 } }) },
+        ],
+      },
+    ]
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'key-place-runs' })
+  expect(await text(ui, /20261027-100000/)).toMatch(/finished · 20m/)
+  expect(await text(ui, /20261027-100000/)).toMatch(/\$1\.50/)
+  expect(await text(ui, /20261027-113232/)).toMatch(/running/)
+  await ui.press({ key: 'r:20261027-100000' })
+  expect(await text(ui, /run 20261027-100000/)).toMatch(/finished/)
+  await ui.unmount()
+})
+
+test('a stopped ticket is marked stopped', async ($, on) => {
+  await start($, on, f => {
+    f.tickets['827'] = { ref: '#827', name: 'Archive runs', stage: 'stopped', status: 'stopped', why: 'the run was stopped' }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await text(ui, /#827/)).toMatch(/■ #827 Archive runs/)
+  expect(await text(ui, /#827/)).toMatch(/the run was stopped/)
+  await ui.unmount()
+})
+
+test('one row of band is a single line, and it warns when a ticket needs you', async ($, on) => {
+  await start($, on, f => {
+    f.tickets['826'] = { ref: '#826', name: 'Export runs', stage: 'done', status: 'needs-human', why: 'overlaps #824 on runs.ts' }
+  })
+  const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
+  const line = await text(band, /agent-loop/)
+  expect(line).toMatch(/▓▓▓░░ 10\/16 · #824 review-correctness · 1 needs you · 7m28s/)
+  expect(line).not.toMatch(/#825/)
+  await band.unmount()
+})
+
+test('a ticket that comes to need you, and a run that finishes, are notified once each', async ($, on) => {
+  const clock = await start($, on)
+  expect(notes).toEqual([])
+  fx.tickets['826'] = { ref: '#826', name: 'Export runs', stage: 'done', status: 'needs-human', why: 'overlaps #824 on runs.ts' }
+  await clock.advance(1000)
+  expect(notes).toEqual(['#826 needs you'])
+  await clock.advance(1000)
+  expect(notes).toEqual(['#826 needs you'])
+  fx.finished = '2026-10-27T11:41:00'
+  await clock.advance(5000)
+  expect(notes).toEqual(['#826 needs you', 'Run 20261027-113232 finished'])
+})
+
+test('a ticket that already needs you when the session starts is not announced', async ($, on) => {
+  await start($, on, f => {
+    f.tickets['826'] = { ref: '#826', name: 'Export runs', stage: 'done', status: 'needs-human', why: 'overlaps #824 on runs.ts' }
+  })
+  expect(notes).toEqual([])
+})
+
+test('the time left is the longest open ticket, from the median stage durations', async ($, on) => {
+  await start($, on, f => {
+    const base = Date.parse('2026-10-26T10:00:00Z')
+    const file = (name: string, ms: number) => ({ name, mtimeMs: base + ms })
+    f.history = [
+      {
+        id: '20261026-100000',
+        started: '2026-10-26T10:00:00',
+        finished: '2026-10-26T11:00:00',
+        mtimeMs: base,
+        files: [
+          file('9.plan.prompt.md', 0),
+          file('9.plan.json', 60_000),
+          file('9.implement.prompt.md', 60_000),
+          file('9.implement.json', 180_000),
+          file('9.review-spec.prompt.md', 180_000),
+          file('9.review-spec.json', 360_000),
+          file('9.handoff.prompt.md', 360_000),
+          file('9.handoff.json', 390_000),
+        ],
+      },
+    ]
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await text(ui, /run 20261027-113232/)).toMatch(/~6m30s left/)
+  const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
+  expect(await text(band, /agent-loop/)).toMatch(/~6m30s left/)
+  await ui.unmount()
+  await band.unmount()
+})
+
+test('a finished run older than half an hour leaves the band', async ($, on) => {
+  on('ui.render', ($: any, e: any) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine band</Text>
+  })
+  await start($, on, f => {
+    f.finished = '2026-10-27T11:00:00'
+    f.now = at('12:00:00')
+  })
+  const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
+  expect((await band.find({ type: 'Text' }))?.text).toBe('engine band')
+  await band.unmount()
 })

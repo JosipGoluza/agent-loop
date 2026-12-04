@@ -33,6 +33,10 @@ class AgentError(RuntimeError):
     pass
 
 
+class AgentStopped(AgentError):
+    """The run asked for this agent to end. The result is not saved, so a resume runs the stage again."""
+
+
 def missing_keys(result, schema: dict) -> list[str]:
     if not isinstance(result, dict):
         return ["(not an object)"]
@@ -70,6 +74,43 @@ def _kill(proc: subprocess.Popen) -> None:
         pass
 
 
+class Live:
+    """The agent processes a run has started, so a stop can end them before they finish.
+
+    A process is registered under the ticket id taken from its log name (`<id>.<label>.log`).
+    `kill(None)` ends every one of them; `kill({"3"})` ends that ticket's only."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._rows: dict[int, list] = {}  # pid -> [ticket id or None, proc, stop was asked]
+
+    def add(self, ticket: str | None, proc: subprocess.Popen) -> None:
+        with self._lock:
+            self._rows[proc.pid] = [ticket, proc, False]
+
+    def discard(self, proc: subprocess.Popen) -> bool:
+        """Drop the process and say whether a stop had asked for it to end."""
+        with self._lock:
+            row = self._rows.pop(proc.pid, None)
+            return bool(row and row[2])
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._rows)
+
+    def kill(self, tickets: set[str] | None) -> None:
+        with self._lock:
+            victims = [row for row in self._rows.values() if tickets is None or row[0] in tickets]
+            for row in victims:
+                row[2] = True
+            procs = [row[1] for row in victims]
+        for proc in procs:
+            _kill(proc)
+
+
+live = Live()
+
+
 def run(cmd: list[str], cwd: Path, timeout: int, log_path: Path | None, stdin: str | None = None) -> subprocess.CompletedProcess:
     """Run one agent process. Its stdout goes into the log line by line as it arrives (stderr
     follows once it ends), so the log of a running agent shows what it is doing. On a timeout the
@@ -84,6 +125,7 @@ def run(cmd: list[str], cwd: Path, timeout: int, log_path: Path | None, stdin: s
                 log.flush()
 
     write(f"$ {' '.join(cmd[:12])}{' …' if len(cmd) > 12 else ''}\n--- stdout\n")
+    ticket = log_path.name.split(".", 1)[0] if log_path else None
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True,
@@ -92,6 +134,8 @@ def run(cmd: list[str], cwd: Path, timeout: int, log_path: Path | None, stdin: s
         if log:
             log.close()
         raise AgentError(f"{cmd[0]} is not installed") from e
+    live.add(ticket, proc)
+    stopped = False
     out_lines: list[str] = []
     err_parts: list[str] = []
 
@@ -139,6 +183,9 @@ def run(cmd: list[str], cwd: Path, timeout: int, log_path: Path | None, stdin: s
         if log:
             with lock:
                 log.close()
+        stopped = live.discard(proc)
+    if stopped:
+        raise AgentStopped("stopped")
     if timed_out:
         raise AgentError(f"{cmd[0]} timed out after {timeout // 60} min")
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)

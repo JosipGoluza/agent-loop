@@ -74,12 +74,14 @@ run `/agent-loop:sprint`. `/agent-loop:sprint status` shows the result; nothing 
 ```
 
 The sprint runs in the background (see [Runs](#runs)). In Claude Code the plugin shows it live: a
-band above the prompt with what each ticket does now (its stage, the agents running, the size of its
-change so far and its fix rounds), and a pane beside the chat that opens by itself when a sprint
-starts. It only reads the run's files, so it costs no tokens. `/agent-loop-panel` opens the pane
-again. The pane works from the keyboard: `j`/`k` move, Enter opens a ticket (plan, findings, fixes,
-change, handoff note) or an agent (live activity, answer, prompt, tokens and cost), Esc goes back,
-`/` filters and `?` lists the keys.
+one-line band above the prompt (progress, the busiest ticket, how many need you, elapsed time; a
+line per ticket when there is room), and a pane beside the chat that opens by itself when a sprint
+starts. Watching only reads the run's files, so it costs no tokens. `/agent-loop-panel` opens the
+pane again. The pane works from the keyboard: `j`/`k` move, Enter opens a ticket (plan, findings,
+fixes, change, handoff note) or an agent (live activity, answer, prompt, tokens and cost), `1`–`4`
+switch Board, Runs, Run and Ship, Esc goes back, `/` filters and `?` lists the keys. Stop, resume,
+build, retry handoff and mark ready confirm with a second press and run through the CLI. Ship asks
+Claude (`ship #825`).
 
 ### Also runs on Codex and Cursor (experimental)
 
@@ -371,8 +373,9 @@ you keep working. Follow it in the panel (Claude Code) or with `sprint status`.
 
 Each run has a folder in `runs/<run id>/` in the state folder. It contains `run.json` (the stage
 of each ticket and the summary), `log.txt`, the prompt and result of each agent call, and the
-findings of each review round. If a run stops, run `agentloop.py run --resume <run id>`. It
-continues with the results that it has already.
+findings of each review round. `agentloop.py stop [run]` stops the run, and `--ticket <id>`
+stops one ticket; the run stays resumable. `agentloop.py run --resume <run id>` continues with
+the results that it has already.
 
 ## Troubleshooting
 

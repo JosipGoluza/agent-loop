@@ -1,8 +1,8 @@
 import type { ElementTable, UiPressArgument } from 'claude-code'
 
-import type { AgentCall, Detail, FeedLine, Finding, Liveness, Nav, NavItem, RunningAgent, Snapshot, Step, TicketRow, Usage } from '../types'
+import type { AgentCall, BoardColumn, Detail, Factory, FeedLine, Finding, Liveness, Nav, NavItem, Place, RunningAgent, Snapshot, Step, TicketRow, Usage } from '../types'
 
-import { agentKey, keysFor, kindOf, PROMPT_LINES, screen, shown, ticketKey, top } from './nav'
+import { agentKey, boardKey, keysFor, kindOf, PLACES, PROMPT_LINES, runKey, screen, shipKey, shown, ticketKey, top } from './nav'
 
 // The views: pure functions of the snapshot, the navigation state and the opened item's detail.
 // No reads here; presses call back into register.tsx through `Act`.
@@ -65,9 +65,9 @@ export function livenessLabel(s: Snapshot): string {
 }
 
 export const icon = (t: TicketRow) =>
-  t.status === 'ready' || t.status === 'planned' ? '✔' : t.status === 'needs-human' ? '✖' : t.status === 'deferred' ? '↷' : t.stage === 'waiting' ? '⏸' : '●'
+  t.status === 'stopped' ? '■' : t.status === 'ready' || t.status === 'planned' ? '✔' : t.status === 'needs-human' ? '✖' : t.status === 'deferred' ? '↷' : t.stage === 'waiting' ? '⏸' : '●'
 export const tone = (t: TicketRow) =>
-  t.status === 'ready' || t.status === 'planned' ? 'success' : t.status === 'needs-human' ? 'error' : t.status === 'deferred' || t.stage === 'waiting' ? 'warning' : 'suggestion'
+  t.status === 'stopped' ? 'warning' : t.status === 'ready' || t.status === 'planned' ? 'success' : t.status === 'needs-human' ? 'error' : t.status === 'deferred' || t.stage === 'waiting' ? 'warning' : 'suggestion'
 
 // What the ticket is doing now: the agents running with how long, whom it waits for, or its outcome.
 export function detail(t: TicketRow, s: Snapshot): string {
@@ -115,6 +115,22 @@ export function agentLine(a: RunningAgent, s: Snapshot, cols = Infinity): string
   return [a.label, who, short(s.nowMs - a.startMs), a.action ?? '', ctx].filter(Boolean).join(' · ')
 }
 
+function miniBar(done: number, total: number): string {
+  const cells = 5
+  const full = total > 0 ? Math.max(0, Math.min(cells, Math.round((done / total) * cells))) : 0
+  return `${'▓'.repeat(full)}${'░'.repeat(cells - full)} ${done}/${total}`
+}
+
+// The ticket that has been busy the longest, else the first that is not done.
+function busiest(s: Snapshot): string {
+  const running = s.tickets.filter(t => t.running.length)
+  const t =
+    [...running].sort((a, b) => Math.min(...a.running.map(r => r.startMs)) - Math.min(...b.running.map(r => r.startMs)))[0] ??
+    s.tickets.find(x => x.phase !== 'Done')
+  if (!t) return ''
+  return `${t.ref} ${t.running[0]?.label ?? t.stage}`
+}
+
 function ticketLine(el: ElementTable, t: TicketRow, s: Snapshot, mark = '') {
   const { Text } = el
   return (
@@ -132,6 +148,23 @@ function ticketLine(el: ElementTable, t: TicketRow, s: Snapshot, mark = '') {
 // The band above the prompt: a header line and one line per ticket, as many as fit.
 export function band(el: ElementTable, s: Snapshot, maxRows: number) {
   const { Box, Text } = el
+  const alert = s.counts.needsHuman > 0
+  const tone = alert ? 'warning' : livenessColor[s.liveness]
+  if (maxRows <= 1) {
+    const needs = alert ? ` · ${s.counts.needsHuman} need${s.counts.needsHuman === 1 ? 's' : ''} you` : ''
+    const left = s.estimateMs ? ` · ~${short(s.estimateMs)} left` : ''
+    return (
+      <Text wrap="truncate-end" color={alert ? 'warning' : undefined}>
+        <Text bold>agent-loop</Text>
+        <Text color={tone}>
+          {' '}
+          {miniBar(s.progress.done, s.progress.total)} · {busiest(s)}
+          {needs} · {elapsed(s)}
+          {left}
+        </Text>
+      </Text>
+    )
+  }
   const rows = Math.max(1, maxRows - 1) // one for the header
   const shown = s.tickets.length > rows ? s.tickets.slice(0, rows - 1) : s.tickets
   const phases = s.phases.map(p => `${p.name} ${p.done}/${p.total}`).join('  ')
@@ -139,7 +172,7 @@ export function band(el: ElementTable, s: Snapshot, maxRows: number) {
     <Box flexDirection="column">
       <Text wrap="truncate-end">
         <Text bold>agent-loop</Text>
-        <Text color={livenessColor[s.liveness]}> {livenessLabel(s)}</Text>
+        <Text color={tone}> {livenessLabel(s)}</Text>
         <Text dimColor> · {elapsed(s)} · {phases} · /agent-loop-panel for more</Text>
       </Text>
       {shown.map(t => ticketLine(el, t, s))}
@@ -160,9 +193,13 @@ export type Act = {
   setFilter: (value: string, done: boolean) => void | Promise<void>
   expand: () => void | Promise<void>
   copy: (text: string, e: UiPressArgument) => void | Promise<void>
+  run: (id: string) => void | Promise<void>
+  place: (place: Place) => void | Promise<void>
+  select: (id?: string) => void | Promise<void>
+  openRun: (id: string) => void | Promise<void>
 }
 
-export type PaneView = { nav: Nav; detail: Detail | null; cols: number; act: Act }
+export type PaneView = { nav: Nav; detail: Detail | null; cols: number; act: Act; factory: Factory | null; findings: string }
 
 const POINTER = '▸ ' // marks the focused row, beside the surface's own highlight
 const pointer = (nav: Nav, key: string) => (nav.focus[screen(nav)] === key ? POINTER : '  ')
@@ -173,7 +210,13 @@ function header(el: ElementTable, s: Snapshot) {
     <Text wrap="truncate-end">
       <Text bold>run {s.runId}</Text>
       <Text color={livenessColor[s.liveness]}> · {livenessLabel(s)}</Text>
-      <Text dimColor> · {elapsed(s)}{spend(s.usage) ? ` · ${spend(s.usage)}` : ''}{s.tools ? ` · ${s.tools}` : ''}</Text>
+      <Text dimColor>
+        {' '}
+        · {elapsed(s)}
+        {s.estimateMs ? ` · ~${short(s.estimateMs)} left` : ''}
+        {spend(s.usage) ? ` · ${spend(s.usage)}` : ''}
+        {s.tools ? ` · ${s.tools}` : ''}
+      </Text>
     </Text>
   )
 }
@@ -359,7 +402,6 @@ function ticketScreen(el: ElementTable, s: Snapshot, v: PaneView) {
             <Text bold>Handoff note</Text>
             {d.handoff ? <Markdown key="handoff" text={d.handoff} /> : <Text dimColor>Not handed off yet.</Text>}
           </Box>
-          {actions(el, item)}
         </Box>
       )}
     </Box>
@@ -419,20 +461,14 @@ function agentScreen(el: ElementTable, s: Snapshot, v: PaneView) {
         </Text>
         <Code source={promptShown} language="markdown" wrap="wrap" />
       </Box>
-      {actions(el, item)}
     </Box>
   )
 }
 
-// Where PNL-7's actions go (stop, resume, mark ready, ...). None yet.
-function actions(_el: ElementTable, _item: NavItem) {
-  return null
-}
-
 // The keys that work here, as Buttons where they have a hotkey: what the help lists, too.
-function keyBar(el: ElementTable, v: PaneView) {
+function keyBar(el: ElementTable, s: Snapshot, v: PaneView) {
   const { Box, Button, Text } = el
-  const keys = keysFor(v.nav, v.detail).filter(k => k.hotkey && !k.inline)
+  const keys = keysFor(v.nav, v.detail, s, v.factory).filter(k => k.hotkey && !k.inline)
   const run: Record<string, () => void | Promise<void>> = {
     down: () => v.act.move(1),
     up: () => v.act.move(-1),
@@ -440,24 +476,34 @@ function keyBar(el: ElementTable, v: PaneView) {
     filter: () => v.act.filter(),
     help: () => v.act.help(),
     expand: () => v.act.expand(),
+    select: () => v.act.select(),
   }
+  for (const p of PLACES) run[`place-${p.place}`] = () => v.act.place(p.place)
+  const enter = v.nav.place === 'board' || v.nav.place === 'ship' ? 'enter select' : v.nav.place === 'runs' ? 'enter open' : kindOf(v.nav) === 'agent' ? '' : 'enter open'
   return (
     <Box flexDirection="row" gap={2} marginTop={1}>
       {keys.map(k => (
         // while the filter field is open its letters are the person's text, not hotkeys
-        <Button key={`key-${k.id}`} label={v.nav.filtering ? `${k.hotkey} ${k.label}` : k.label} {...(v.nav.filtering ? {} : { hotkey: k.hotkey })} plain dimColor onPress={() => run[k.id]?.()} />
+        <Button
+          key={`key-${k.id}`}
+          label={v.nav.filtering ? `${k.hotkey} ${k.label}` : k.label}
+          {...(v.nav.filtering ? {} : { hotkey: k.hotkey })}
+          plain
+          dimColor
+          onPress={() => (run[k.id] ? run[k.id]() : v.act.run(k.id))}
+        />
       ))}
-      {kindOf(v.nav) !== 'agent' && <Text dimColor>enter open</Text>}
+      {enter && <Text dimColor>{enter}</Text>}
     </Box>
   )
 }
 
-function helpBox(el: ElementTable, v: PaneView) {
+function helpBox(el: ElementTable, s: Snapshot, v: PaneView) {
   const { Box, Text } = el
-  const keys = keysFor(v.nav, v.detail)
+  const keys = keysFor(v.nav, v.detail, s, v.factory)
   return (
     <Box flexDirection="column" borderStyle="round" paddingX={1} marginBottom={1}>
-      <Text bold>Keys · {kindOf(v.nav) === 'run' ? 'run' : kindOf(v.nav)}</Text>
+      <Text bold>Keys · {v.nav.place === 'run' ? kindOf(v.nav) : v.nav.place}</Text>
       {keys.map(k => (
         <Text>
           <Text color="suggestion">{k.keys.padEnd(10)}</Text>
@@ -468,15 +514,125 @@ function helpBox(el: ElementTable, v: PaneView) {
   )
 }
 
+const COLUMN_ORDER: BoardColumn[] = ['Ready', 'Blocked', 'In a run', 'Needs you', 'Ready to ship']
+
+function factoryScreens(el: ElementTable, _s: Snapshot, v: PaneView) {
+  const { Box, Text, Button } = el
+  const { nav, act, factory } = v
+  if (!factory) return <Text dimColor>Reading the board…</Text>
+  if (nav.place === 'board') {
+    return (
+      <Box flexDirection="column">
+        {COLUMN_ORDER.map(column => {
+          const cards = factory.board.filter(c => c.column === column)
+          if (!cards.length) return null
+          return (
+            <Box flexDirection="column" marginTop={1}>
+              <Text bold>
+                {column} <Text dimColor>{cards.length}</Text>
+              </Text>
+              {cards.map(c => {
+                const key = boardKey(c.id)
+                const marked = nav.selected.includes(c.id)
+                return (
+                  <Button key={key} plain onPress={() => act.select(c.id)}>
+                    <Text wrap="truncate-end">
+                      <Text color="suggestion">{pointer(nav, key)}</Text>
+                      <Text>{marked ? '● ' : '  '}</Text>
+                      <Text bold>{c.ref}</Text>
+                      <Text> {c.name}</Text>
+                      {c.reason && <Text dimColor> · {c.reason}</Text>}
+                    </Text>
+                  </Button>
+                )
+              })}
+            </Box>
+          )
+        })}
+        {factory.board.length === 0 && <Text dimColor>The board is empty.</Text>}
+      </Box>
+    )
+  }
+  if (nav.place === 'runs') {
+    return (
+      <Box flexDirection="column">
+        {factory.runs.map(r => {
+          const cost = r.costUsd !== null ? ` · ${r.costUsd < 0.01 && r.costUsd > 0 ? '<$0.01' : `$${r.costUsd.toFixed(2)}`}` : ''
+          return (
+            <Button key={runKey(r.id)} plain onPress={() => act.openRun(r.id)}>
+              <Text wrap="truncate-end">
+                <Text color="suggestion">{pointer(nav, runKey(r.id))}</Text>
+                <Text bold>{r.id}</Text>
+                <Text color={r.outcome === 'running' ? 'suggestion' : r.outcome === 'stopped' ? 'error' : 'success'}> {r.outcome}</Text>
+                <Text dimColor>
+                  {' '}
+                  · {short(r.durationMs)} · {r.tickets} tickets · {r.ready} ready{r.needsYou ? ` · ${r.needsYou} need you` : ''}
+                  {cost}
+                </Text>
+              </Text>
+            </Button>
+          )
+        })}
+        {factory.runs.length === 0 && <Text dimColor>No runs yet.</Text>}
+      </Box>
+    )
+  }
+  const ready = factory.ship.filter(t => t.status === 'ready')
+  const shipped = factory.ship.filter(t => t.status === 'shipped')
+  return (
+    <Box flexDirection="column">
+      <Text bold>Ready to ship · {ready.length}</Text>
+      {ready.map(t => {
+        const key = shipKey(t.id)
+        return (
+          <Button key={key} plain onPress={() => act.select(t.id)}>
+            <Text wrap="truncate-end">
+              <Text color="suggestion">{pointer(nav, key)}</Text>
+              <Text>{nav.selected.includes(t.id) ? '● ' : '  '}</Text>
+              <Text bold>{t.ref}</Text>
+              <Text> {t.title}</Text>
+              <Text dimColor>
+                {t.stack ? ` · ${t.stack}` : ''}
+                {t.risk === 'high' ? ' · high risk' : ''}
+                {t.commit ? ` · ${t.commit}` : ''}
+              </Text>
+            </Text>
+          </Button>
+        )
+      })}
+      {ready.length === 0 && <Text dimColor>Nothing is ready to ship.</Text>}
+      {shipped.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold>Shipped</Text>
+          {shipped.map(t => (
+            <Text wrap="truncate-end" dimColor>
+              {t.ref} {t.title}
+              {t.pr ? ` · ${t.pr}` : ''}
+            </Text>
+          ))}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 export function pane(el: ElementTable, s: Snapshot, v: PaneView) {
   const { Box, Text, Input } = el
   const kind = kindOf(v.nav)
+  const onRun = v.nav.place === 'run'
   return (
     <Box flexDirection="column">
-      {header(el, s)}
-      {trail(el, s, v.nav)}
-      {v.nav.help && helpBox(el, v)}
-      {kind === 'run' && v.nav.filtering && (
+      {onRun ? header(el, s) : <Text bold>{v.nav.place}</Text>}
+      {v.nav.notice && <Text color={v.nav.notice.startsWith('press ') ? 'warning' : 'success'}>{v.nav.notice}</Text>}
+      {onRun && trail(el, s, v.nav)}
+      {v.nav.help && helpBox(el, s, v)}
+      {v.nav.findings && (
+        <Box flexDirection="column" borderStyle="round" paddingX={1} marginBottom={1}>
+          <Text bold>Findings that recur</Text>
+          <Text wrap="wrap">{v.findings || 'No finding recurred across recent runs.'}</Text>
+        </Box>
+      )}
+      {onRun && kind === 'run' && v.nav.filtering && (
         <Input
           key="filter"
           label="Filter"
@@ -487,9 +643,9 @@ export function pane(el: ElementTable, s: Snapshot, v: PaneView) {
           onSubmit={value => v.act.setFilter(value, true)}
         />
       )}
-      {kind === 'run' && !v.nav.filtering && v.nav.filter && <Text dimColor>filter: {v.nav.filter} · esc clears</Text>}
-      {kind === 'run' ? runScreen(el, s, v) : kind === 'ticket' ? ticketScreen(el, s, v) : agentScreen(el, s, v)}
-      {keyBar(el, v)}
+      {onRun && kind === 'run' && !v.nav.filtering && v.nav.filter && <Text dimColor>filter: {v.nav.filter} · esc clears</Text>}
+      {onRun ? (kind === 'run' ? runScreen(el, s, v) : kind === 'ticket' ? ticketScreen(el, s, v) : agentScreen(el, s, v)) : factoryScreens(el, s, v)}
+      {keyBar(el, s, v)}
     </Box>
   )
 }

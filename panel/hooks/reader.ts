@@ -3,15 +3,20 @@ import type { EngineInterface } from 'claude-code'
 import type {
   AgentCall,
   AgentDetail,
+  BoardCard,
+  BoardColumn,
   Detail,
+  Factory,
   FeedLine,
   Finding,
   Liveness,
   NavItem,
+  PastRun,
   Phase,
   PhaseCount,
   ReviewRound,
   RunningAgent,
+  ShipCard,
   Snapshot,
   Step,
   TicketDetail,
@@ -39,6 +44,7 @@ type RunJson = {
   started?: string
   created?: string
   finished?: string | null
+  planOnly?: boolean
   pid?: number
   agents?: Record<string, string | null>
   prepared?: { id: string; ref?: string; worktree?: string; branch?: string; base?: string }[]
@@ -59,6 +65,7 @@ const cache: {
   usage: Map<string, { mtimeMs: number; usage: Reported | null }> // what each finished agent reported
   tools: Map<string, string | undefined> // each agent log's tool, from its header
   tails: Map<string, { size: number; activity: Omit<RunningAgent, 'label' | 'startMs'> }>
+  medians?: { at: number; dir: string; values: Record<string, number> }
 } = { diffs: new Map(), results: new Map(), usage: new Map(), tools: new Map(), tails: new Map() }
 
 // The `usage` the runner saves on an agent's result file (adapters.usage_of): reported numbers only.
@@ -84,6 +91,7 @@ export function forget() {
   cache.usage.clear()
   cache.tools.clear()
   cache.tails.clear()
+  cache.medians = undefined
   lastDetail = null
 }
 
@@ -199,7 +207,7 @@ async function cachedDiff($: EngineInterface, worktree: string, now: number): Pr
 }
 
 export function phaseOf(stage: string): TicketRow['phase'] {
-  if (stage === 'done' || stage === 'planned') return 'Done'
+  if (stage === 'done' || stage === 'planned' || stage === 'stopped') return 'Done'
   if (stage === 'queued' || stage === 'waiting' || /^plan\d*$/.test(stage)) return 'Plan'
   if (stage === 'implement' || /^fix\d*$/.test(stage) || /^resolve\d*$/.test(stage)) return 'Build'
   if (/^handoff\d*$/.test(stage)) return 'Handoff'
@@ -322,7 +330,98 @@ async function pidAlive($: EngineInterface, pid: number | undefined): Promise<bo
   return r.exitCode === 0
 }
 
-export async function load($: EngineInterface): Promise<Snapshot | null> {
+const KINDS = ['plan', 'implement', 'review', 'handoff'] as const
+const MEDIAN_EVERY_MS = 10_000
+const SKIP_ESTIMATE = new Set(['ready', 'deferred', 'stopped', 'planned', 'needs-human'])
+
+function kindOfLabel(label: string): string | null {
+  if (/^plan\d*$/.test(label)) return 'plan'
+  if (label === 'implement') return 'implement'
+  if (/^(review|verify)/.test(label)) return 'review'
+  if (/^fix\d+$/.test(label)) return 'fix'
+  if (/^handoff\d*$/.test(label)) return 'handoff'
+  return null
+}
+
+function kindOfStep(name: string): string | null {
+  if (name === 'plan' || name === 're-plan') return 'plan'
+  if (name === 'implement') return 'implement'
+  if (name.startsWith('review')) return 'review'
+  if (name.startsWith('fix')) return 'fix'
+  if (name === 'handoff') return 'handoff'
+  return null
+}
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b)
+  const i = Math.floor(s.length / 2)
+  return s.length % 2 ? (s[i] as number) : ((s[i - 1] as number) + (s[i] as number)) / 2
+}
+
+// How long the same stages took in recent finished runs. The live run is left out. Cached: it
+// shells out to nothing, but listing every run on each tick would still add up.
+async function stageMedians($: EngineInterface, runsDir: string, skip: string, now: number): Promise<Record<string, number>> {
+  const known = cache.medians
+  if (known && known.dir === runsDir && now - known.at < MEDIAN_EVERY_MS) return known.values
+  const samples: Record<string, number[]> = {}
+  const dirs = (await $.fs.list(runsDir)).filter(e => e.kind === 'dir' && e.name !== skip).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 10)
+  for (const dir of dirs) {
+    let finished = false
+    try {
+      finished = Boolean(JSON.parse(await $.fs.read(`${runsDir}/${dir.name}/run.json`)).finished)
+    } catch {
+      continue
+    }
+    if (!finished) continue
+    const files = await $.fs.list(`${runsDir}/${dir.name}`)
+    const byName = new Map(files.map(f => [f.name, f]))
+    for (const file of files) {
+      const m = /^[^.]+\.([^.]+)\.json$/.exec(file.name)
+      if (!m || !isResult(file.name)) continue
+      const prompt = byName.get(file.name.replace(/\.json$/, '.prompt.md'))
+      if (!prompt) continue
+      const took = file.mtimeMs - prompt.mtimeMs
+      const kind = kindOfLabel(m[1] ?? '')
+      if (!kind || kind === 'fix' || took <= 0 || took > 6 * 60 * 60 * 1000) continue
+      ;(samples[kind] ??= []).push(took)
+    }
+  }
+  const values: Record<string, number> = {}
+  for (const [kind, xs] of Object.entries(samples)) values[kind] = median(xs)
+  cache.medians = { at: now, dir: runsDir, values }
+  return values
+}
+
+// The time the open tickets still need: the median of each stage they have not finished, and the
+// remainder of the one they are in. The run's estimate is the longest of those, since tickets run
+// together. No history for a stage a ticket still has to pass, and no estimate is shown.
+function timeLeft(tickets: TicketRow[], medians: Record<string, number>, now: number): number | null {
+  const open = tickets.filter(t => t.phase !== 'Done' && !SKIP_ESTIMATE.has(t.status))
+  if (!open.length || !KINDS.some(k => medians[k] !== undefined)) return null
+  let worst = 0
+  for (const t of open) {
+    const done = new Set<string>()
+    let running: { kind: string; elapsed: number } | null = null
+    for (const step of t.steps) {
+      const kind = kindOfStep(step.name)
+      if (!kind || kind === 'fix') continue
+      if (step.state === 'done') done.add(kind)
+      else if (step.state === 'running') running = { kind, elapsed: now - step.startMs }
+    }
+    if (/^fix\d*$/.test(t.stage)) done.delete('review')
+    let total = 0
+    for (const kind of KINDS) {
+      if (done.has(kind)) continue
+      const med = medians[kind]
+      if (med === undefined) return null
+      total += running?.kind === kind ? Math.max(0, med - running.elapsed) : med
+    }
+    worst = Math.max(worst, total)
+  }
+  return worst > 0 ? worst : null
+}
+
+export async function load($: EngineInterface, viewRun?: string | null): Promise<Snapshot | null> {
   if (cache.stateDir === undefined) cache.stateDir = await findStateDir($)
   if (!cache.stateDir) return null
   const runsDir = `${cache.stateDir}/runs`
@@ -340,8 +439,9 @@ export async function load($: EngineInterface): Promise<Snapshot | null> {
     cache.newest = newest && { ...newest, at: now }
   }
   const newest = cache.newest
-  if (!newest) return null
-  const dir = `${runsDir}/${newest.name}`
+  const name = viewRun || newest?.name
+  if (!name) return null
+  const dir = `${runsDir}/${name}`
   const parsed = await readParsed($, dir)
   if (!parsed) return null
   const { run, entries, log } = parsed
@@ -440,9 +540,11 @@ export async function load($: EngineInterface): Promise<Snapshot | null> {
     .map(([stage, tool]) => `${stage}=${tool}`)
     .join(' ')
   const isLive = liveness === 'running' || liveness === 'quiet'
+  const medians = await stageMedians($, runsDir, name, now)
   return {
-    runId: run.id ?? newest.name,
+    runId: run.id ?? name,
     liveness,
+    planOnly: run.planOnly === true,
     startedMs,
     lastChangeMs: lastChange,
     finishedMs,
@@ -453,6 +555,7 @@ export async function load($: EngineInterface): Promise<Snapshot | null> {
     counts,
     tickets,
     usage: total,
+    estimateMs: timeLeft(tickets, medians, now),
     log: log.slice(-4).map(line => line.replace(/^\d{4}-\d\d-\d\dT/, '')),
   }
 }
@@ -639,4 +742,128 @@ export async function loadDetail($: EngineInterface, item: NavItem, s: Snapshot)
   const detail = item.kind === 'ticket' ? await ticketDetail($, p, row, now) : await agentDetail($, p, row, item.label)
   lastDetail = { sig, at: now, detail }
   return detail
+}
+
+// --- the factory screens: the board, past runs and what is ready to ship. Slow, and cached. ---
+
+const COLUMNS: BoardColumn[] = ['Ready', 'Blocked', 'In a run', 'Needs you', 'Ready to ship']
+const NOT_OPEN = new Set(['ready', 'deferred', 'stopped', 'planned', 'needs-human'])
+
+async function agentloop($: EngineInterface, args: string[]) {
+  const cwd = await $.session.root()
+  return $.process.run(['python3', `${$.plugin.root}/scripts/agentloop.py`, ...args], { cwd }).catch(() => ({ exitCode: 1, stdout: '', stderr: '' }))
+}
+
+function parsed(stdout: string): any {
+  const start = stdout.indexOf(stdout.trimStart().startsWith('[') ? '[' : '{')
+  try {
+    return JSON.parse(start >= 0 ? stdout.slice(start) : stdout)
+  } catch {
+    return null
+  }
+}
+
+function commitLine(body: string): string {
+  const m = /^## Commit message\n([\s\S]*?)(?=\n## |$)/m.exec(body)
+  return (m?.[1] ?? '').trim().split('\n').find(line => line.trim())?.trim() ?? ''
+}
+
+// The board, the past runs and the ready tickets. The CLI is the source for the board and the
+// handoffs; the run folders are the source for past runs. A failure of one leaves that part empty.
+export async function loadFactory($: EngineInterface, s: Snapshot | null): Promise<Factory | null> {
+  if (cache.stateDir === undefined) cache.stateDir = await findStateDir($)
+  if (!cache.stateDir) return null
+  const now = await $.clock.now()
+  const [ticketsRun, notesRun, stackRun] = await Promise.all([
+    agentloop($, ['tickets', '--all']),
+    agentloop($, ['handoffs']),
+    agentloop($, ['stack', 'plan']),
+  ])
+  const cliTickets: { id?: string; ref?: string; name?: string; status?: string; reason?: string }[] =
+    ticketsRun.exitCode === 0 && Array.isArray(parsed(ticketsRun.stdout)) ? parsed(ticketsRun.stdout) : []
+  const notes: { id?: string; status?: string; title?: string; risk?: string; pr?: string; body?: string; ref?: string }[] =
+    notesRun.exitCode === 0 && Array.isArray(parsed(notesRun.stdout)) ? parsed(notesRun.stdout) : []
+  const stackData = stackRun.exitCode === 0 ? parsed(stackRun.stdout) : null
+  const stacks: { tickets?: { id?: string }[] }[] = Array.isArray(stackData?.stacks) ? stackData.stacks : []
+  const orderOf = new Map<string, { index: number; total: number }>()
+  for (const stack of stacks) {
+    const members = stack.tickets ?? []
+    members.forEach((t, i) => {
+      if (t.id) orderOf.set(String(t.id), { index: i + 1, total: members.length })
+    })
+  }
+
+  const byId = new Map<string, BoardCard>()
+  for (const t of cliTickets) {
+    const id = String(t.id ?? '')
+    if (!id) continue
+    let column: BoardColumn = 'Ready'
+    if (t.status === 'blocked') column = 'Blocked'
+    else if (t.status === 'in-flight') column = 'In a run'
+    else if (t.status !== 'ready') continue
+    byId.set(id, { id, ref: t.ref || `#${id}`, name: t.name || '', column, reason: t.reason || '' })
+  }
+  for (const n of notes) {
+    const id = String(n.id ?? '')
+    if (!id) continue
+    const prev = byId.get(id)
+    if (n.status === 'needs-human') byId.set(id, { id, ref: prev?.ref || `#${id}`, name: n.title || prev?.name || '', column: 'Needs you', reason: prev?.reason || '' })
+    else if (n.status === 'ready') byId.set(id, { id, ref: prev?.ref || `#${id}`, name: n.title || prev?.name || '', column: 'Ready to ship', reason: '' })
+  }
+  for (const t of s?.tickets ?? []) {
+    if (t.phase === 'Done' || NOT_OPEN.has(t.status)) continue
+    byId.set(t.id, { id: t.id, ref: t.ref, name: t.name, column: 'In a run', reason: t.why })
+  }
+  const board = [...byId.values()].sort((a, b) => COLUMNS.indexOf(a.column) - COLUMNS.indexOf(b.column) || a.ref.localeCompare(b.ref, undefined, { numeric: true }))
+
+  const past: PastRun[] = []
+  const runsDir = `${cache.stateDir}/runs`
+  if (await $.fs.exists(runsDir)) {
+    for (const entry of await $.fs.list(runsDir)) {
+      if (entry.kind !== 'dir') continue
+      let run: RunJson
+      try {
+        run = JSON.parse(await $.fs.read(`${runsDir}/${entry.name}/run.json`))
+      } catch {
+        continue
+      }
+      const tickets = Object.values(run.tickets ?? {})
+      const startedMs = Date.parse(run.started ?? run.created ?? '') || entry.mtimeMs
+      const finishedMs = run.finished ? Date.parse(run.finished) || null : null
+      const files = await $.fs.list(`${runsDir}/${entry.name}`).catch(() => [])
+      const beat = files.find(f => f.name === 'heartbeat.json')
+      let cost: number | null = null
+      for (const file of files) {
+        if (!isResult(file.name)) continue
+        try {
+          const data = JSON.parse(await $.fs.read(`${runsDir}/${entry.name}/${file.name}`))
+          if (typeof data?.usage?.costUsd === 'number') cost = (cost ?? 0) + data.usage.costUsd
+        } catch {
+          /* a result caught mid-write */
+        }
+      }
+      const outcome = run.finished ? 'finished' : !beat || now - beat.mtimeMs > STALE_MS ? 'stopped' : 'running'
+      past.push({
+        id: run.id ?? entry.name,
+        outcome,
+        startedMs,
+        durationMs: Math.max(0, (finishedMs ?? now) - startedMs),
+        costUsd: cost,
+        tickets: tickets.length,
+        ready: tickets.filter(t => t.status === 'ready' || t.status === 'planned').length,
+        needsYou: tickets.filter(t => t.status === 'needs-human').length,
+      })
+    }
+  }
+  past.sort((a, b) => b.startedMs - a.startedMs)
+
+  const ship: ShipCard[] = notes.flatMap(n => {
+    if (n.status !== 'ready' && n.status !== 'shipped') return []
+    const id = String(n.id ?? '')
+    if (!id) return []
+    const where = orderOf.get(id)
+    const card = byId.get(id)
+    return [{ id, ref: card?.ref || `#${id}`, title: n.title || card?.name || '', commit: commitLine(n.body || ''), risk: n.risk || 'normal', stack: where ? `${where.index} of ${where.total}` : '', pr: n.pr || '', status: n.status }]
+  })
+  return { board, runs: past, ship, at: now }
 }

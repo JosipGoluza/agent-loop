@@ -85,3 +85,7 @@ plans and starts the implementation.
 **If a run stopped** before it finished (`liveness: stopped`: its heartbeat is stale and its
 runner no longer runs), continue it with `$AL run --resume <run> --detach`. It reuses the agent
 results it already has.
+
+**To stop a run,** run `$AL stop [run]`. To stop one ticket and let the others finish, run
+`$AL stop [run] --ticket <id>`. The runner ends those agents, marks the tickets stopped, and
+leaves the run resumable. Resume it the same way.
