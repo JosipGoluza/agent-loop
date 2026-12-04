@@ -3,13 +3,10 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { PhaseCount, Snapshot, TicketRow } from '../types'
 
-// A live view of the newest agent-loop run in this project. It only reads files:
-// - the Python runner writes <state>/runs/<id>/run.json, one <ticket>.<label>.prompt.md
-//   per agent call it starts, <ticket>.<label>.json when that call finishes, and log.txt;
-// - a Claude Code Workflow run has run.json too, and `wf attach` records the folder where
-//   Claude Code keeps each agent's transcript (agent-<id>.jsonl, and agent-<id>.meta.json
-//   with its label and phase). The last tool call in a transcript says what the agent is
-//   doing now, at no token cost.
+// A live view of the newest agent-loop run in this project. It only reads files: the runner
+// writes <state>/runs/<id>/run.json, one <ticket>.<label>.prompt.md per agent call it starts,
+// <ticket>.<label>.json when that call finishes, and log.txt. Git gives the size of each
+// ticket's change so far.
 
 const PANE = 'agent-loop'
 const POLL_MS = 5000
@@ -18,7 +15,7 @@ const BAND_AFTER_MS = 30 * 60 * 1000 // the band shows a finished run this long,
 const PHASES = ['Plan', 'Build', 'Review', 'Handoff'] as const
 
 // Change the tag when Snapshot changes shape: it declines what an earlier version stored.
-const snapshot = atom({ plugin: 'agent-loop-panel', key: 'snapshot' } as const, null, { shape: 'snapshot-3' })
+const snapshot = atom({ plugin: 'agent-loop-panel', key: 'snapshot' } as const, null, { shape: 'snapshot-4' })
 
 let stateDir: string | null | undefined // undefined: not looked up yet; null: no agent-loop project here
 
@@ -29,84 +26,7 @@ type Run = {
   finished?: string | null
   agents?: Record<string, string | null>
   prepared?: { id: string; ref?: string; worktree?: string }[]
-  engine?: string
-  workflow?: { id?: string; transcripts?: string }
   tickets?: Record<string, { ref?: string; name?: string; stage?: string; status?: string; rounds?: number; risk?: string; why?: string }>
-}
-
-type Agent = { label: string; phase: string; ref: string; mtimeMs: number; isDone: boolean; action: string }
-const metas = new Map<string, { label: string; phase: string }>() // agent file name -> label and phase; they never change
-const agents = new Map<string, Agent>() // agent file name -> what its transcript said at mtimeMs
-
-const base = (path: string) => path.split('/').pop() ?? path
-
-function describe(tool: string, input: Record<string, unknown>): string {
-  const text = (v: unknown) => (typeof v === 'string' ? v : '')
-  if (text(input.file_path)) return `${tool} ${base(text(input.file_path))}`
-  if (tool === 'Bash') {
-    const cmd = text(input.command).replace(/^cd \S+ && /, '').split('\n')[0] ?? ''
-    return `$ ${cmd.length > 48 ? cmd.slice(0, 47) + '…' : cmd}`
-  }
-  if (text(input.pattern)) return `${tool} ${text(input.pattern)}`
-  return tool
-}
-
-// The last tool call among a transcript's last assistant entries, or done once the agent
-// returned its result. A line too long for the process output comes back cut: then the
-// tool's name and target are read with a pattern instead.
-function lastAction(text: string): { isDone: boolean; action: string } {
-  const lines = text.split('\n').filter(Boolean)
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let entry: { type?: string; message?: { content?: { type?: string; name?: string; input?: Record<string, unknown> }[] } }
-    try {
-      entry = JSON.parse(lines[i] ?? '')
-    } catch {
-      const names = [...(lines[i] ?? '').matchAll(/"type":"tool_use","id":"[^"]*","name":"(\w+)"/g)]
-      const name = names[names.length - 1]?.[1]
-      if (!name) continue
-      if (name === 'StructuredOutput') return { isDone: true, action: 'done' }
-      const path = /"file_path":"([^"]+)"/.exec(lines[i] ?? '')?.[1]
-      return { isDone: false, action: path ? `${name} ${base(path)}` : name }
-    }
-    if (entry.type !== 'assistant') continue
-    const uses = (entry.message?.content ?? []).filter(c => c.type === 'tool_use')
-    const use = uses[uses.length - 1]
-    if (!use?.name) continue
-    if (use.name === 'StructuredOutput') return { isDone: true, action: 'done' }
-    return { isDone: false, action: describe(use.name, use.input ?? {}) }
-  }
-  return { isDone: false, action: 'starting' }
-}
-
-async function workflowAgents($: EngineInterface, dir: string): Promise<Agent[]> {
-  const out: Agent[] = []
-  for (const entry of await $.fs.list(dir).catch(() => [])) {
-    const name = /^(agent-[^.]+)\.jsonl$/.exec(entry.name)?.[1]
-    if (!name) continue
-    let meta = metas.get(name)
-    if (!meta) {
-      try {
-        const m = JSON.parse(await $.fs.read(`${dir}/${name}.meta.json`))
-        meta = { label: String(m.description ?? ''), phase: String(m.workflowPhase ?? '') }
-        metas.set(name, meta)
-      } catch {
-        continue // written a moment after the transcript; the next poll has it
-      }
-    }
-    const known = agents.get(name)
-    if (known && (known.isDone || known.mtimeMs === entry.mtimeMs)) {
-      out.push(known)
-      continue
-    }
-    // The last assistant entries, not the file's last bytes: tool results and request records
-    // after them can be 100 KB each, and $.fs.read refuses files over 4 MiB.
-    const last = await $.process.run(['sh', '-c', 'grep -F "$1" "$2" | tail -n 3', 'sh', '"type":"assistant"', `${dir}/${entry.name}`])
-    const ref = /:([^·\s]+)/.exec(meta.label)?.[1] ?? ''
-    const agent = { ...meta, ref, mtimeMs: entry.mtimeMs, ...lastAction(last.exitCode === 0 ? last.stdout : '') }
-    agents.set(name, agent)
-    out.push(agent)
-  }
-  return out
 }
 
 // How big the ticket's change is so far, staged or not, and the files it added.
@@ -119,8 +39,6 @@ async function diffSize($: EngineInterface, worktree: string): Promise<string> {
   if (fresh) parts.push(`${fresh} new`)
   return parts.join(', ')
 }
-
-const PHASE_OF = { Plan: 'Plan', Build: 'Build', Review: 'Review', Handoff: 'Handoff' } as const
 
 const parent = (dir: string) => dir.replace(/\/[^/]+\/?$/, '') || '/'
 
@@ -190,32 +108,12 @@ async function load($: EngineInterface): Promise<Snapshot | null> {
       risk: t.risk === 'high' ? 'high' : 'normal',
       why: t.why ?? '',
       running: (running.get(id) ?? []).sort(),
-      action: '',
       diff: '',
     }
   })
-
-  // A Workflow run: what its agents are doing, from their transcripts.
-  let activityMs = newest.mtimeMs
-  const isUnlinked = run.engine === 'workflow' && !run.workflow?.transcripts
-  if (run.engine === 'workflow' && run.workflow?.transcripts) {
-    const all = await workflowAgents($, run.workflow.transcripts)
-    activityMs = Math.max(activityMs, ...all.map(a => a.mtimeMs))
-    const now = await $.clock.now()
-    for (const t of tickets) {
-      const mine = all.filter(a => a.ref === t.ref).sort((a, b) => a.mtimeMs - b.mtimeMs)
-      const busy = mine.filter(a => !a.isDone)
-      const latest = busy[busy.length - 1]
-      if (t.phase !== 'Done' && mine.length) {
-        const phase = (latest ?? mine[mine.length - 1])?.phase as keyof typeof PHASE_OF
-        t.phase = PHASE_OF[phase] ?? t.phase
-        t.stage = (latest ?? mine[mine.length - 1])?.label.split(':')[0] ?? t.stage
-      }
-      t.running = busy.map(a => a.label.split(':')[0] ?? a.label)
-      if (latest) t.action = `${latest.action} · ${minutes(now - latest.mtimeMs)} ago`
-      const worktree = run.prepared?.find(p => p.id === t.id)?.worktree
-      if (worktree && t.phase !== 'Done' && t.phase !== 'Plan') t.diff = await diffSize($, worktree)
-    }
+  for (const t of tickets) {
+    const worktree = run.prepared?.find(p => p.id === t.id)?.worktree
+    if (worktree && t.phase !== 'Done' && t.phase !== 'Plan') t.diff = await diffSize($, worktree)
   }
 
   // A ticket is in the batch once its implementer started; the later phases count only those.
@@ -239,17 +137,13 @@ async function load($: EngineInterface): Promise<Snapshot | null> {
   const now = await $.clock.now()
   const started = Date.parse(run.started ?? run.created ?? '') || newest.mtimeMs
 
-  const state = run.finished ? 'finished' : now - activityMs > STALLED_MS ? 'stalled' : 'running'
+  const state = run.finished ? 'finished' : now - newest.mtimeMs > STALLED_MS ? 'stalled' : 'running'
   return {
     runId: run.id ?? newest.name,
-    // An unlinked run that stays quiet this long never started: its Workflow failed before `wf attach`.
     state,
-    note: !isUnlinked || run.finished ? ''
-      : now - activityMs > STALLED_MS ? 'never attached: the Workflow probably failed to start'
-      : 'no transcript link: run `agentloop.py wf attach`',
     startedMs: started,
     // a stalled run, like a finished one, leaves the band BAND_AFTER_MS after its last sign of life
-    updatedMs: run.finished ? Date.parse(run.finished) || newest.mtimeMs : state === 'stalled' ? activityMs : now,
+    updatedMs: run.finished ? Date.parse(run.finished) || newest.mtimeMs : state === 'stalled' ? newest.mtimeMs : now,
     tools,
     phases,
     tickets,
@@ -276,7 +170,6 @@ const tone = (t: TicketRow) =>
   t.status === 'ready' || t.status === 'planned' ? 'success' : t.status === 'needs-human' ? 'error' : t.status === 'deferred' ? 'warning' : 'suggestion'
 const detail = (t: TicketRow) =>
   (t.phase === 'Done' ? t.why || t.status : t.running.length ? t.running.join(', ') : t.stage) +
-  (t.phase !== 'Done' && t.action ? ` · ${t.action}` : '') +
   (t.diff ? ` · ${t.diff}` : '') +
   (t.rounds ? ` · ${t.rounds} fix round${t.rounds > 1 ? 's' : ''}` : '')
 const stateLabel = { running: 'running', finished: 'finished', stalled: 'no progress for 15 min (stopped?)' } as const
@@ -320,7 +213,6 @@ export const register: Register = on => {
         <Text wrap="truncate-end">
           <Text bold>agent-loop</Text>
           <Text color={stateColor[s.state]}> {stateLabel[s.state]}</Text>
-          {s.note && <Text color="warning"> · {s.note}</Text>}
           <Text dimColor> · {await elapsed($, s)} · {phases} · /agent-loop-panel for more</Text>
         </Text>
         {shown.map(t => (
@@ -348,7 +240,6 @@ export const register: Register = on => {
         <Text>
           <Text bold>run {s.runId}</Text>
           <Text color={stateColor[s.state]}> · {stateLabel[s.state]}</Text>
-          {s.note && <Text color="warning"> · {s.note}</Text>}
           <Text dimColor> · {took}{s.tools ? ` · ${s.tools}` : ''}</Text>
         </Text>
         <Box flexDirection="row" marginTop={1}>

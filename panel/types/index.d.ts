@@ -9,7 +9,6 @@ export type TicketRow = {
   risk: 'high' | 'normal'
   why: string
   running: string[]
-  action: string // a Workflow agent's latest tool call and how long ago
   diff: string // the size of the ticket's change so far
 }
 
@@ -21,7 +20,6 @@ export type Snapshot = {
   startedMs: number
   updatedMs: number
   tools: string
-  note: string // a warning for the header, such as a Workflow run without its transcript link
   phases: PhaseCount[]
   tickets: TicketRow[]
   log: string[]
