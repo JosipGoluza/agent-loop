@@ -338,8 +338,6 @@ class Builder:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         agents = self.cfg.get("agents") or {}
         tool = agents.get("review" if review else "fix") or agents.get("default") or "claude"
-        if tool == "workflow":
-            tool = "claude"
         (self.run_dir / f"{t['id']}.{label}.prompt.md").write_text(prompt)
         try:
             result = self.adapter(tool=tool, prompt=prompt, schema=COMBINE_SCHEMA if review else RESOLVE_SCHEMA,

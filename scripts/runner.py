@@ -1,7 +1,7 @@
 """The sprint loop: plan every ticket, batch the ones that do not overlap, then implement ->
 independent review -> fix (bounded rounds) -> handoff per ticket, in parallel. When the project
 commits at handoff, a ticket that overlaps a running one, or that waits for one, starts when that
-one is ready, on top of its commit (the same as workflows/sprint.js).
+one is ready, on top of its commit.
 
 Each agent call goes through an adapter (`adapters.run_agent` by default), which runs Claude
 Code, Codex or Cursor headless in the ticket's worktree and returns the stage's JSON. Every
@@ -648,6 +648,10 @@ class Loop:
         except Exception as e:  # noqa: BLE001
             self.run.log(f"{t['ref']} build crashed: {e}")
             res = {"status": "needs-human", "why": f"build crashed: {e}", "rounds": 0}
+        return self.finish(t, plan, res)
+
+    def finish(self, t: dict, plan: dict, res: dict) -> dict:
+        """The handoff (note and commit), then the ticket is done in run.json."""
         h = self.handoff(t, plan, res)
         self.run.update(ticket=(t["id"], {"stage": "done", "status": res["status"], "why": res["why"],
                                           **({"commit": res.get("commit") or ""} if self.commits else {})}))

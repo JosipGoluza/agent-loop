@@ -185,7 +185,7 @@ class TrelloBareLayoutTest(Base):
         self.assertIn("Board unavailable: export TRELLO_KEY and TRELLO_TOKEN", text)
         self.assertIn("#40 Store run files", text)
 
-    def test_prepare_creates_worktree_and_prints_workflow_args(self):
+    def test_prepare_creates_worktree_and_prints_the_run_settings(self):
         out = json.loads(self.run_cli("prepare", "901", "#902"))
         [t] = out["tickets"]
         self.assertTrue(t["created"])
