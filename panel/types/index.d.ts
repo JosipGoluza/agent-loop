@@ -141,6 +141,6 @@ export type Detail = TicketDetail | AgentDetail
 
 declare module 'claude-code' {
   interface PluginState {
-    'agent-loop-panel': { snapshot: Shaped<Snapshot | null>; nav: Shaped<Nav>; detail: Shaped<Detail | null> }
+    'agent-loop': { snapshot: Shaped<Snapshot | null>; nav: Shaped<Nav>; detail: Shaped<Detail | null> }
   }
 }

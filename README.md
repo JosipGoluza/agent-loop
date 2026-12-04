@@ -71,15 +71,15 @@ run `/agent-loop:sprint`. `/agent-loop:sprint status` shows the result; nothing 
 ```
 /plugin marketplace add Juraj-Sulimanovic/agent-loop
 /plugin install agent-loop@agent-loop
-/plugin install agent-loop-panel@agent-loop      # optional, see below
 ```
 
-The sprint runs in the background (see [Runs](#runs)). The optional `agent-loop-panel` adds a band
-above the prompt with what each ticket does now: its stage, the agents running, the size of its
-change so far and its fix rounds. It only reads the run's files, so it costs no tokens.
-`/agent-loop-panel` opens its full pane, which works from the keyboard: `j`/`k` move, Enter opens a
-ticket (plan, findings, fixes, change, handoff note) or an agent (live activity, answer, prompt,
-tokens and cost), Esc goes back, `/` filters and `?` lists the keys.
+The sprint runs in the background (see [Runs](#runs)). In Claude Code the plugin shows it live: a
+band above the prompt with what each ticket does now (its stage, the agents running, the size of its
+change so far and its fix rounds), and a pane beside the chat that opens by itself when a sprint
+starts. It only reads the run's files, so it costs no tokens. `/agent-loop-panel` opens the pane
+again. The pane works from the keyboard: `j`/`k` move, Enter opens a ticket (plan, findings, fixes,
+change, handoff note) or an agent (live activity, answer, prompt, tokens and cost), Esc goes back,
+`/` filters and `?` lists the keys.
 
 ### Also runs on Codex and Cursor (experimental)
 

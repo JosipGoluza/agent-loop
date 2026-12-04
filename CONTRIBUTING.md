@@ -19,10 +19,13 @@ Issues and pull requests are welcome.
    ```bash
    python3 -m unittest discover -s tests
    claude plugin validate .
+   claude plugin test .
    ```
 
-   The tests need Python 3.10 or later and `git`. No test calls an agent tool. For a change to the
-   panel, also run `claude plugin test panel`.
+   The tests need Python 3.10 or later and `git`. No test calls an agent tool. `claude plugin test .`
+   runs the panel's tests (`panel/hooks/*.test.tsx`): the panel is part of the plugin, a hooks module
+   only Claude Code loads, named in `.claude-plugin/plugin.json`. Codex and Cursor read their own
+   manifests and never load it.
 4. Use conventional commit messages: `feat: …`, `fix: …`, `docs: …`, `chore: …`.
 5. In the pull request, say what changed, why, and how you tested it.
 
