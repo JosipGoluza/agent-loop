@@ -41,8 +41,9 @@ Then it starts the loop in the background and prints `{run, pid, log, tickets}`.
 skipped tickets to stderr: report them. Asking for this skill is the user's approval to run it.
 
 A run takes from a few minutes to an hour. Do not wait for it in this turn. Tell the user the run
-id, that the agent-loop panel (`/agent-loop-panel` in Claude Code) shows its progress, and that
-`/agent-loop:sprint status` reports on it.
+id and that `/agent-loop:sprint status` reports on it. In Claude Code, the agent-loop pane opens by
+itself within a few seconds to show its progress (in a narrow terminal it waits for more room), and
+`/agent-loop-panel` opens it again.
 
 ## Report on a run
 

@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import { EMPTY, escaped, opened } from './nav'
 
 const PANE = {
-  plugin: 'agent-loop-panel',
+  plugin: 'agent-loop',
   component: 'Pane',
   requestId: 'agent-loop',
   props: {
@@ -17,7 +17,7 @@ const PANE = {
 } as const
 
 const BAND = (maxRows: number) => ({
-  plugin: 'agent-loop-panel',
+  plugin: 'agent-loop',
   component: 'AbovePrompt',
   props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows, bodyColumns: 160, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
 }) as const
@@ -40,6 +40,7 @@ type Fixture = {
   contents: Record<string, string> // result files the panel reads
   others: Record<string, string> // files outside the run folder, by absolute path
   stat: string // what git diff --stat prints for a worktree
+  hasRun: boolean // the run folder exists yet
 }
 
 function fixture(): Fixture {
@@ -77,6 +78,7 @@ function fixture(): Fixture {
     contents: { '824.plan.json': JSON.stringify({ files: ['runs.ts', 'api.ts', 'runs.test.ts'] }) },
     others: {},
     stat: '',
+    hasRun: true,
   }
 }
 
@@ -99,6 +101,7 @@ const entry = (name: string, mtimeMs: number, kind = 'file') => ({ name, kind, s
 let reads: { name: string; offset?: number; length?: number }[] = [] // what the panel read of the run folder
 let copied: string[] = [] // what the panel put on the clipboard
 let diffs: string[] = [] // what each git diff --stat compared against
+let opens = 0 // how often the panel opened its pane
 
 // Returns the mocked clock: advancing it fires the panel's refresh timer.
 function project(on: any) {
@@ -117,7 +120,10 @@ function project(on: any) {
     return { value: { exitCode: 0, stdout: '/repo/.git\n', stderr: '' } }
   })
   on('command.register', () => ({ value: { command: 'agent-loop-panel' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', () => {
+    opens++
+    return { value: { isPlaced: true } }
+  })
   on('ui.status', () => ({ value: undefined }))
   on('ui.copy', (_: unknown, e: any) => {
     copied.push(e.text)
@@ -126,7 +132,7 @@ function project(on: any) {
   on('ui.toast', () => ({ value: undefined }))
   on('fs.exists', (_: unknown, e: any) => ({ value: e.path === `${STATE}/config.json` || e.path === `${STATE}/runs` }))
   on('fs.list', (_: unknown, e: any) => {
-    if (e.path === `${STATE}/runs`) return { value: [entry('20261027-113232', START, 'dir')] }
+    if (e.path === `${STATE}/runs`) return { value: fx.hasRun ? [entry('20261027-113232', START, 'dir')] : [] }
     const files = Object.entries(fx.files).map(([name, mtime]) => entry(name, mtime))
     if (fx.beatAgeMs !== null) files.push(entry('heartbeat.json', clock.now() - fx.beatAgeMs))
     return { value: files }
@@ -154,6 +160,7 @@ async function start($: any, on: any, change?: (f: Fixture) => void) {
   reads = []
   copied = []
   diffs = []
+  opens = 0
   change?.(fx)
   const clock = project(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
@@ -762,4 +769,37 @@ test('an open agent is read again only when its files change', async ($, on) => 
   expect(detailReads()).toBeGreaterThan(before)
   expect(await text(ui, /⚙ Edit/)).toMatch(/Edit \/w\/824\/app\/api\.ts/) // the feed shows the new call
   await ui.unmount()
+})
+
+// --- the pane opens by itself when a sprint starts ---------------------------------------------
+
+test('a sprint that starts opens the pane by itself, once', async ($, on) => {
+  const clock = await start($, on, f => {
+    f.hasRun = false
+  })
+  expect(opens).toBe(0)
+  fx.hasRun = true // the sprint skill started a run
+  await clock.advance(5000)
+  expect(opens).toBe(1)
+  await clock.advance(5000)
+  expect(opens).toBe(1) // not again while it runs
+})
+
+test('the run already going when the session starts does not open the pane', async ($, on) => {
+  const clock = await start($, on)
+  await clock.advance(5000)
+  expect(opens).toBe(0)
+})
+
+test('a stopped run that is resumed opens the pane again', async ($, on) => {
+  const clock = await start($, on, f => {
+    f.beatAgeMs = 60_000
+    f.pidAlive = false
+  })
+  await clock.advance(5000)
+  expect(opens).toBe(0) // stopped: nothing started
+  fx.beatAgeMs = 1000
+  fx.pidAlive = true // run --resume
+  await clock.advance(5000)
+  expect(opens).toBe(1)
 })

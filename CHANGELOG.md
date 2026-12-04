@@ -52,6 +52,11 @@ One engine and four skills. Released together with the reworked panel.
   Cursor streams are understood; an agent whose stream says nothing readable still shows its tool
   and time. The run header totals the tokens and cost the finished agents reported, each step of
   the strip shows its own, and a failed step says why (for example a handoff that failed twice).
+- **The panel is part of the plugin, and opens when a sprint starts.** Installing `agent-loop` in
+  Claude Code now brings the band and the pane; there is no separate `agent-loop-panel` plugin. When a
+  sprint starts (or a stopped or planned run is resumed) the pane opens by itself within a few seconds;
+  the run already going when a session starts does not open it. Codex and Cursor read their own
+  manifests and never load the panel.
 - **The panel works from the keyboard, and opens a ticket or an agent.** `/agent-loop-panel`
   focuses the pane. `j`/`k` (or the arrows) move between tickets and their running agents, Enter
   opens one, Esc or `h` goes back to the row it came from, `/` filters tickets by id or name, and
@@ -75,6 +80,10 @@ One engine and four skills. Released together with the reworked panel.
 Nothing to change in `config.json`. Replace `/agent-loop:ticket <id>` with
 `/agent-loop:sprint <id>`, and `/agent-loop:status` with `/agent-loop:sprint status`. A Workflow
 run still in progress from 0.10 cannot be resumed; start the tickets again.
+
+In Claude Code, remove the separate panel plugin, or you will see the band and the pane twice:
+`/plugin uninstall agent-loop-panel@agent-loop`. Then update `agent-loop`; it brings the panel.
+If a project's `checks` run `claude plugin test panel`, change that to `claude plugin test .`.
 
 ## 0.10.2 (2026-12-04)
 

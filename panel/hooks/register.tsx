@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 
-import type { Nav, NavItem } from '../types'
+import type { Nav, NavItem, Snapshot } from '../types'
 
 import { back, EMPTY, escaped, focused, kindOf, moved, opened, rows, screen, top } from './nav'
 import { forget, load, loadDetail } from './reader'
@@ -18,9 +18,9 @@ const IDLE_MS = 5000 // a finished or stopped run, or none, every five
 const BAND_AFTER_MS = 30 * 60 * 1000 // the band shows a finished or stopped run this long, then makes way
 
 // Change a tag when its value changes shape: it declines what an earlier version stored.
-const snapshot = atom({ plugin: 'agent-loop-panel', key: 'snapshot' } as const, null, { shape: 'snapshot-6' })
-const nav = atom({ plugin: 'agent-loop-panel', key: 'nav' } as const, EMPTY, { shape: 'nav-1' })
-const detail = atom({ plugin: 'agent-loop-panel', key: 'detail' } as const, null, { shape: 'detail-1' })
+const snapshot = atom({ plugin: 'agent-loop', key: 'snapshot' } as const, null, { shape: 'snapshot-6' })
+const nav = atom({ plugin: 'agent-loop', key: 'nav' } as const, EMPTY, { shape: 'nav-1' })
+const detail = atom({ plugin: 'agent-loop', key: 'detail' } as const, null, { shape: 'detail-1' })
 
 let lastLoad = 0
 let inFlight: Promise<void> | null = null // a slow refresh (git in many worktrees) must not overlap the next
@@ -42,7 +42,20 @@ async function refresh($: EngineInterface, force: boolean) {
   lastLoad = now
   const next = await load($)
   if (JSON.stringify(before) !== JSON.stringify(next)) await update($, snapshot, () => next)
+  await openOnStart($, next)
   await refreshDetail($)
+}
+
+// The run seen at the last refresh; undefined until the session's first look.
+let seen: { runId: string; isLive: boolean } | null | undefined
+
+// A sprint started (a new run, or a stopped or planned one resumed) opens the pane by itself. The
+// run already there when the session starts does not: /agent-loop-panel opens that one.
+async function openOnStart($: EngineInterface, s: Snapshot | null) {
+  const isLive = s !== null && (s.liveness === 'running' || s.liveness === 'quiet')
+  const isStart = seen !== undefined && s !== null && isLive && (seen === null || seen.runId !== s.runId || !seen.isLive)
+  seen = s ? { runId: s.runId, isLive } : null
+  if (isStart) await $.ui.open({ id: PANE, title: 'agent-loop', closeOnEscape: true })
 }
 
 async function tick($: EngineInterface, force = false) {
@@ -102,6 +115,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'agent-loop-panel', description: 'Show the live progress of the agent-loop run' })
     forget()
+    seen = undefined // the run already there is not a start
     await tick($, true)
     $.clock.every(TICK_MS, () => void tick($))
     return next(e)
