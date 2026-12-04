@@ -57,7 +57,7 @@ class FakeAdapter:
             return {"findings": []}
         if label.startswith("verify"):
             return {"verdict": "refuted" if self.refute else "confirmed", "severity": "major", "reason": "checked"}
-        if label == "handoff":
+        if label.startswith("handoff"):
             return {"summary": f"Did {tid}.", "decisions": ["Keep it simple."], "followUps": [], "openFindings": [],
                     "commitMessage": f"feat: ticket {tid}", "prTitle": f"Ticket {tid}", "prChanges": ["Adds it"]}
         raise AssertionError(label)
@@ -146,6 +146,56 @@ class LoopTest(unittest.TestCase):
         self.assertEqual([r["ref"] for r in summary["ready"]], ["#7"])
         self.assertEqual(summary["needsHuman"][0]["question"], "implementer failed")
 
+    def handoff_fails(self, tid, times):
+        """An adapter whose handoff agent for `tid` fails `times` times; records the handoff labels."""
+        labels, fake = [], FakeAdapter()
+
+        def adapter(**kw):
+            name = Path(kw["log_path"]).name
+            if name.startswith(f"{tid}.handoff"):
+                labels.append(name.split(".")[1])
+                if len(labels) <= times:
+                    raise RuntimeError("the agent died")
+            return fake(**kw)
+        return adapter, labels
+
+    def test_a_handoff_that_fails_once_gets_a_second_try(self):
+        adapter, labels = self.handoff_fails("3", 1)
+        summary = self.execute(self.make_run(["3"]), adapter)
+        self.assertEqual(labels, ["handoff", "handoff2"])
+        self.assertEqual(summary["ready"][0]["commitMessage"], "feat: ticket 3")
+        self.assertEqual(al.read_handoff(self.tmp / "handoffs" / "3.md")["status"], "ready")
+        again = self.execute(runner.Run.load(self.tmp / "runs" / "r1"), FakeAdapter(fail=True))  # a resume calls no agent
+        self.assertEqual(again["ready"], summary["ready"])
+
+    def test_a_handoff_that_fails_twice_needs_you_and_its_waiter_is_deferred(self):
+        adapter, labels = self.handoff_fails("3", 2)
+        run = self.make_run(["3", "7"], commitAtHandoff=True)
+        run.tickets[1]["waitFor"] = ["3"]
+        run.save()
+
+        def stack(*a):
+            raise AssertionError("never stacked on unfinished work")
+        with redirect_stdout(io.StringIO()):
+            summary = runner.Loop(run, adapter, lambda worktree, checks: [], stack=stack).execute()
+        self.assertEqual(labels, ["handoff", "handoff2"])
+        self.assertEqual(summary["ready"], [])
+        # no note to ship from and no commit: /w/3 is no repository, so a commit would have failed differently
+        self.assertEqual([(n["ref"], n["question"]) for n in summary["needsHuman"]],
+                         [("#3", "the handoff step failed twice; `agentloop.py run --resume r1` tries only the handoff again")])
+        self.assertEqual(summary["deferred"], [{"id": "7", "ref": "#7", "reason": "waits on #3, which did not finish ready"}])
+        self.assertEqual(al.read_handoff(self.tmp / "handoffs" / "3.md")["status"], "needs-human")
+        # the resume it suggests calls only the handoff again: every other answer is saved
+        fake, calls = FakeAdapter(), []
+
+        def counting(**kw):
+            calls.append(Path(kw["log_path"]).name.split(".")[1])
+            return fake(**kw)
+        run = runner.Run.load(self.tmp / "runs" / "r1")
+        with redirect_stdout(io.StringIO()):
+            runner.Loop(run, counting, lambda worktree, checks: [], stack=stack).execute()
+        self.assertEqual([c for c in calls if not c.startswith("handoff")], [])
+
     def test_refuted_findings_do_not_block(self):
         fake = FakeAdapter(refute=True)
         summary = self.execute(self.make_run(["1", "5"]), fake)
@@ -226,7 +276,8 @@ class LoopTest(unittest.TestCase):
         self.assertIn("the last fix was not reviewed", prompts["handoff"])
         self.assertIn("- [major] a.py x", prompts["handoff"])                # round 0's finding, not "raised nothing"
 
-    def test_files_outside_the_plan_go_to_the_spec_reviewer(self):
+    def scope_run(self, **project):
+        """Ticket #1 in a real worktree: its plan names a.py, its change also stages extra.py and a lockfile."""
         wt = self.tmp / "wt"
         wt.mkdir()
         g = lambda *a: subprocess.run(["git", "-C", str(wt), *a], check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
@@ -238,9 +289,20 @@ class LoopTest(unittest.TestCase):
         for f, text in (("a.py", "x = 1\n"), ("extra.py", "y = 1\n"), ("poetry.lock", "lock\n")):
             (wt / f).write_text(text)
         g("add", "-A")
-        run = self.make_run(["1"])
+        run = self.make_run(["1"], **project)
         run.tickets[0].update(worktree=str(wt), base=base)
         run.save()
+        return run, wt, g
+
+    def test_without_the_spec_lens_the_first_lens_judges_the_scope(self):
+        run, _, _ = self.scope_run(review={"lenses": ["correctness", "standards"]})
+        recording, prompts = self.recorder(FakeAdapter())
+        self.execute(run, recording)
+        self.assertIn("- `extra.py`", prompts["review-correctness"])
+        self.assertNotIn("extra.py", prompts["review-standards"])
+
+    def test_files_outside_the_plan_go_to_the_spec_reviewer(self):
+        run, wt, g = self.scope_run()
         fake = FakeAdapter()
         recording, prompts = self.recorder(fake)
 
@@ -384,7 +446,7 @@ class GitAdapter:
             return {"summary": "combined", "checks": [], "stuck": None, "responses": []}
         if label.startswith("review"):
             return {"findings": []}
-        if label == "handoff":
+        if label.startswith("handoff"):
             return {"summary": f"Did {tid}.", "decisions": [], "followUps": [], "openFindings": [],
                     "commitMessage": f"feat: ticket {tid}", "prTitle": f"Ticket {tid}", "prChanges": []}
         raise AssertionError(label)
@@ -488,6 +550,42 @@ class StackingRunTest(unittest.TestCase):
         # a resumed run replays the handoffs and keeps the note for the ship skill
         self.run_cli(GitAdapter(stop=("x", "x")), "--resume", summary["run"])
         self.assertIn("during the sprint", self.note(moved)["resolved"])
+
+    def test_a_ticket_that_overlaps_twice_waits_twice_and_chains(self):
+        """#3 overlaps #1; #2 waits for #1 by the tracker. Moved onto #1, one of them then overlaps
+        the other, which is running by now, so it waits again and ends on top of it."""
+        fake = GitAdapter(files={"1": ["a.py"], "2": ["a.py"], "3": ["a.py"]})
+        summary = self.run_cli(fake)
+        bases = {r["ref"]: r["base"] for r in summary["ready"]}
+        self.assertEqual(sorted(bases), ["#1", "#2", "#3"])
+        self.assertEqual(bases["#1"], "origin/main")
+        first, last = sorted(("#2", "#3"), key=lambda r: bases[r] != "feat/1-one")
+        self.assertEqual(bases[first], "feat/1-one")
+        self.assertEqual(bases[last], {"#2": "feat/2-two", "#3": "feat/3-three"}[first])   # on top of the other waiter
+        self.assertIn((last[1:], "plan3"), fake.calls)                                       # planned again after each move
+        self.assertEqual(summary["deferred"], [])
+        log = (self.state / "runs" / summary["run"] / "log.txt").read_text()
+        self.assertIn(f"{last}: overlaps {first}", log)
+
+    def test_max_parallel_starts_later_tickets_in_turn(self):
+        self.configure([{"id": 1, "name": "One", "status": "Todo"}, {"id": 3, "name": "Three", "status": "Todo"},
+                        {"id": 4, "name": "Four", "status": "Todo"}], maxParallel=1)
+        summary = self.run_cli(GitAdapter())
+        self.assertEqual({r["ref"]: r["base"] for r in summary["ready"]},
+                         {"#1": "origin/main", "#3": "origin/main", "#4": "origin/main"})  # waiting for a slot needs no stacking
+        self.assertEqual(summary["deferred"], [])
+
+    def test_work_on_separate_branches_needs_you(self):
+        orig = al.stack_ticket
+        al.stack_ticket = lambda *a, **k: {"ok": False, "reason": "the work is on separate branches"}
+        try:
+            fake = GitAdapter()
+            summary = self.run_cli(fake, "1", "2")
+        finally:
+            al.stack_ticket = orig
+        self.assertEqual([r["ref"] for r in summary["ready"]], ["#1"])
+        self.assertEqual(summary["needsHuman"][0]["question"], "cannot build on #1: the work is on separate branches")
+        self.assertNotIn(("2", "implement"), fake.calls)
 
     def test_resume_after_a_stop_in_the_middle(self):
         with self.assertRaises(Stop), redirect_stdout(io.StringIO()):

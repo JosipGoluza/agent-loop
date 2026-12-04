@@ -21,14 +21,13 @@ Issues and pull requests are welcome.
    claude plugin validate .
    ```
 
-   The tests need Python 3.10 or later and `git`. The Workflow tests also need Node; without it
-   they are skipped. No test calls an agent tool.
+   The tests need Python 3.10 or later and `git`. No test calls an agent tool. For a change to the
+   panel, also run `claude plugin test panel`.
 4. Use conventional commit messages: `feat: …`, `fix: …`, `docs: …`, `chore: …`.
 5. In the pull request, say what changed, why, and how you tested it.
 
-agent-loop has two engines for the same loop: `workflows/sprint.js` (Claude Code) and
-`scripts/runner.py` (Codex, Cursor and the terminal). A change to the loop usually needs both,
-with a test for each.
+The loop lives in one place, `scripts/runner.py`, for every tool. `scripts/agentloop.py` is the
+CLI the skills call; `scripts/stacking.py` builds the pull request stacks for the ship skill.
 
 AI-assisted contributions are fine. You are responsible for what you submit: read it, test it,
 and be ready to explain it.

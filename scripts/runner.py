@@ -1,7 +1,7 @@
 """The sprint loop: plan every ticket, batch the ones that do not overlap, then implement ->
 independent review -> fix (bounded rounds) -> handoff per ticket, in parallel. When the project
 commits at handoff, a ticket that overlaps a running one, or that waits for one, starts when that
-one is ready, on top of its commit (the same as workflows/sprint.js).
+one is ready, on top of its commit.
 
 Each agent call goes through an adapter (`adapters.run_agent` by default), which runs Claude
 Code, Codex or Cursor headless in the ticket's worktree and returns the stage's JSON. Every
@@ -128,7 +128,7 @@ def finding_text(f: dict) -> str:
 def blocking(review: dict) -> bool:
     """Confirmed blocker or major findings the change introduced, or a failing check."""
     return (any(f["severity"] != "minor" for f in review["findings"])
-            or bool(review["unmetCriteria"]) or any(not c["ok"] for c in review["checks"]))
+            or any(not c["ok"] for c in review["checks"]))
 
 
 def class_key(f: dict) -> tuple[str, str]:
@@ -159,6 +159,12 @@ def scope_files_note(files: list[str]) -> str:
         "For each one, report a `major` finding with class `scope` and that file, unless the ticket clearly needs the "
         "change there (say why in the finding). Do not report them otherwise.",
     ])
+
+
+def section(body: str, title: str) -> str:
+    """The text under a `## title` heading of a handoff note or plan."""
+    m = re.search(rf"^## {re.escape(title)}\s*\n(.*?)(?=^## |\Z)", body, re.S | re.M)
+    return m.group(1).strip() if m else ""
 
 
 def git_out(worktree: str, *args: str) -> str:
@@ -486,7 +492,7 @@ class Loop:
         failing = [c["cmd"] for c in checks if not c["ok"]]
         if failing:  # red checks: the fixer gets their output first; reviewers read code that passes
             self.run.log(f"{t['ref']} review{suffix}: checks failing ({', '.join(failing)}): fixing before review")
-            result = {"round": round_, "findings": [], "preExisting": [], "unmetCriteria": [], "checks": checks,
+            result = {"round": round_, "findings": [], "preExisting": [], "checks": checks,
                       "refuted": [], "sensitive": sensitive, "outOfPlan": outside, "skipped": "checks"}
             (self.run.dir / f"{t['id']}.round{round_}.json").write_text(json.dumps(result, indent=2))
             return result
@@ -535,7 +541,7 @@ class Loop:
             found = [f for f in found if "refuted" not in f]
             if refuted:
                 self.run.log(f"{t['ref']} review{suffix}: {len(refuted)} finding(s) refuted by the skeptics")
-        result = {"round": round_, "findings": found, "preExisting": pre_existing, "unmetCriteria": [], "checks": checks,
+        result = {"round": round_, "findings": found, "preExisting": pre_existing, "checks": checks,
                   "refuted": refuted, "sensitive": sensitive, "outOfPlan": outside}
         (self.run.dir / f"{t['id']}.round{round_}.json").write_text(json.dumps(result, indent=2))
         return result
@@ -548,7 +554,6 @@ class Loop:
                  if review.get("skipped") else [])
         lines += [f"{n}. [{f['severity']}, {f.get('class') or 'unclassified'}; {f['lens']} review] " + finding_text(f).replace("\n", "\n   ")
                  for n, f in enumerate(todo, 1)]
-        lines += [f"- [unmet criterion] {c}" for c in review["unmetCriteria"]]
         lines += [f"- [failing check] `{c['cmd']}`" + (f"\n  Output (tail):\n  " + c.get("tail", "").replace("\n", "\n  ") if c.get("tail") else "")
                   for c in review["checks"] if not c["ok"]]
         return todo, "\n".join(lines)
@@ -615,7 +620,7 @@ class Loop:
         diff = git_out(t["worktree"], "diff", "--cached", t["base"])
         if len(diff) > 40000:
             diff = diff[:40000] + "\n… (diff truncated; read the rest with git if you can)"
-        h = self.call(t, "handoff", "handoff", render(
+        prompt = render(
             "handoff", **self.values(t, status=status, plan=plan.get("planMarkdown") or plan.get("summary", ""),
                                      stat=git_out(t["worktree"], "diff", "--cached", "--stat", t["base"]), diff=diff,
                                      lastReview=last, whyNote=f"Why it needs a human: {res['why']}." if res["why"] else "",
@@ -624,7 +629,14 @@ class Loop:
                                                       "separately as pre-existing; do not repeat them in openFindings):\n"
                                                       + "\n".join(f"- {finding_text(f).splitlines()[0]}" for f in pre)) if pre else "",
                                      riskNote=(f"This change touches sensitive paths ({', '.join(sensitive)}); say in `risk` what a "
-                                               "human reviewer must check there.") if sensitive else "")), "handoff")
+                                               "human reviewer must check there.") if sensitive else ""))
+        # The handoff writes the note that ship reads and the commit that waiting tickets build on:
+        # a failed agent gets a second try, and two failures leave nothing to ship or build on.
+        retried = (self.run.dir / f"{t['id']}.handoff2.json").is_file()  # a resume reuses the retry's answer
+        h = (None if retried else self.call(t, "handoff", "handoff", prompt, "handoff")) or self.call(t, "handoff2", "handoff", prompt, "handoff")
+        if not h and res["status"] == "ready":
+            res.update(status="needs-human", why=f"the handoff step failed twice; `agentloop.py run --resume {self.run.id}` "
+                                                 "tries only the handoff again")
         if res["status"] == "ready" and self.commits:
             res["commit"], error = commit_ticket(t["worktree"], ((h or {}).get("commitMessage") or "").strip() or t["name"], t["base"])
             if error:
@@ -642,6 +654,10 @@ class Loop:
         except Exception as e:  # noqa: BLE001
             self.run.log(f"{t['ref']} build crashed: {e}")
             res = {"status": "needs-human", "why": f"build crashed: {e}", "rounds": 0}
+        return self.finish(t, plan, res)
+
+    def finish(self, t: dict, plan: dict, res: dict) -> dict:
+        """The handoff (note and commit), then the ticket is done in run.json."""
         h = self.handoff(t, plan, res)
         self.run.update(ticket=(t["id"], {"stage": "done", "status": res["status"], "why": res["why"],
                                           **({"commit": res.get("commit") or ""} if self.commits else {})}))
@@ -800,8 +816,9 @@ class Loop:
                             continue
                     clashes = [c for c in sorted(claims(plan, exclusive)) if c in holding]
                     if clashes:
-                        self.run.log(f"{t['ref']}: overlaps a running ticket on {place(clashes[0])}")
-                        hold(t, plan, {holding[c]["id"] for c in clashes})
+                        on = {holding[c]["id"] for c in clashes}
+                        self.run.log(f"{t['ref']}: overlaps {names(on)} on {place(clashes[0])}")
+                        hold(t, plan, on)
                         continue
                     start(t, plan)
 
