@@ -800,8 +800,9 @@ class Loop:
                             continue
                     clashes = [c for c in sorted(claims(plan, exclusive)) if c in holding]
                     if clashes:
-                        self.run.log(f"{t['ref']}: overlaps a running ticket on {place(clashes[0])}")
-                        hold(t, plan, {holding[c]["id"] for c in clashes})
+                        on = {holding[c]["id"] for c in clashes}
+                        self.run.log(f"{t['ref']}: overlaps {names(on)} on {place(clashes[0])}")
+                        hold(t, plan, on)
                         continue
                     start(t, plan)
 

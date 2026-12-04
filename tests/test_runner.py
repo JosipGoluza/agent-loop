@@ -226,7 +226,8 @@ class LoopTest(unittest.TestCase):
         self.assertIn("the last fix was not reviewed", prompts["handoff"])
         self.assertIn("- [major] a.py x", prompts["handoff"])                # round 0's finding, not "raised nothing"
 
-    def test_files_outside_the_plan_go_to_the_spec_reviewer(self):
+    def scope_run(self, **project):
+        """Ticket #1 in a real worktree: its plan names a.py, its change also stages extra.py and a lockfile."""
         wt = self.tmp / "wt"
         wt.mkdir()
         g = lambda *a: subprocess.run(["git", "-C", str(wt), *a], check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
@@ -238,9 +239,20 @@ class LoopTest(unittest.TestCase):
         for f, text in (("a.py", "x = 1\n"), ("extra.py", "y = 1\n"), ("poetry.lock", "lock\n")):
             (wt / f).write_text(text)
         g("add", "-A")
-        run = self.make_run(["1"])
+        run = self.make_run(["1"], **project)
         run.tickets[0].update(worktree=str(wt), base=base)
         run.save()
+        return run, wt, g
+
+    def test_without_the_spec_lens_the_first_lens_judges_the_scope(self):
+        run, _, _ = self.scope_run(review={"lenses": ["correctness", "standards"]})
+        recording, prompts = self.recorder(FakeAdapter())
+        self.execute(run, recording)
+        self.assertIn("- `extra.py`", prompts["review-correctness"])
+        self.assertNotIn("extra.py", prompts["review-standards"])
+
+    def test_files_outside_the_plan_go_to_the_spec_reviewer(self):
+        run, wt, g = self.scope_run()
         fake = FakeAdapter()
         recording, prompts = self.recorder(fake)
 
@@ -488,6 +500,42 @@ class StackingRunTest(unittest.TestCase):
         # a resumed run replays the handoffs and keeps the note for the ship skill
         self.run_cli(GitAdapter(stop=("x", "x")), "--resume", summary["run"])
         self.assertIn("during the sprint", self.note(moved)["resolved"])
+
+    def test_a_ticket_that_overlaps_twice_waits_twice_and_chains(self):
+        """#3 overlaps #1; #2 waits for #1 by the tracker. Moved onto #1, one of them then overlaps
+        the other, which is running by now, so it waits again and ends on top of it."""
+        fake = GitAdapter(files={"1": ["a.py"], "2": ["a.py"], "3": ["a.py"]})
+        summary = self.run_cli(fake)
+        bases = {r["ref"]: r["base"] for r in summary["ready"]}
+        self.assertEqual(sorted(bases), ["#1", "#2", "#3"])
+        self.assertEqual(bases["#1"], "origin/main")
+        first, last = sorted(("#2", "#3"), key=lambda r: bases[r] != "feat/1-one")
+        self.assertEqual(bases[first], "feat/1-one")
+        self.assertEqual(bases[last], {"#2": "feat/2-two", "#3": "feat/3-three"}[first])   # on top of the other waiter
+        self.assertIn((last[1:], "plan3"), fake.calls)                                       # planned again after each move
+        self.assertEqual(summary["deferred"], [])
+        log = (self.state / "runs" / summary["run"] / "log.txt").read_text()
+        self.assertIn(f"{last}: overlaps {first}", log)
+
+    def test_max_parallel_starts_later_tickets_in_turn(self):
+        self.configure([{"id": 1, "name": "One", "status": "Todo"}, {"id": 3, "name": "Three", "status": "Todo"},
+                        {"id": 4, "name": "Four", "status": "Todo"}], maxParallel=1)
+        summary = self.run_cli(GitAdapter())
+        self.assertEqual({r["ref"]: r["base"] for r in summary["ready"]},
+                         {"#1": "origin/main", "#3": "origin/main", "#4": "origin/main"})  # waiting for a slot needs no stacking
+        self.assertEqual(summary["deferred"], [])
+
+    def test_work_on_separate_branches_needs_you(self):
+        orig = al.stack_ticket
+        al.stack_ticket = lambda *a, **k: {"ok": False, "reason": "the work is on separate branches"}
+        try:
+            fake = GitAdapter()
+            summary = self.run_cli(fake, "1", "2")
+        finally:
+            al.stack_ticket = orig
+        self.assertEqual([r["ref"] for r in summary["ready"]], ["#1"])
+        self.assertEqual(summary["needsHuman"][0]["question"], "cannot build on #1: the work is on separate branches")
+        self.assertNotIn(("2", "implement"), fake.calls)
 
     def test_resume_after_a_stop_in_the_middle(self):
         with self.assertRaises(Stop), redirect_stdout(io.StringIO()):
