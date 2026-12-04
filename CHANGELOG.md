@@ -35,6 +35,17 @@ One engine and four skills. Released together with the reworked panel.
   duration the measured wall time is used. The stages never see `usage`, so it never reaches
   prompts, handoffs or round files.
 - A failed Codex run's error message now comes from its event stream, where Codex reports it.
+- **The panel is live and honest about a run's state.** It refreshes every second while a run
+  is alive and re-reads only what changed. It reads the heartbeat: a run shows `running`,
+  `quiet for N min` (alive, nothing written), `stopped` (with the resume command) or
+  `finished` (with the time and the ready / needs-you / deferred counts). The old guess,
+  "no progress for 15 min (stopped?)", is gone, so one long agent call no longer looks dead.
+- The panel draws a progress bar for the run and for each phase, and gives each ticket a strip
+  of its steps with their durations: plan, a wait and for whom, a re-plan, implement, each review
+  round with a dot per reviewer and verifier and what it found, each fix round, handoff. A plan
+  says how many files it touches. A running agent shows how
+  long it has run; a waiting ticket, whom it waits for and since when; a failed agent call no
+  longer shows as running.
 
 ### Fixed
 
@@ -42,6 +53,7 @@ One engine and four skills. Released together with the reworked panel.
   and nothing is committed. Before, it gave up after one try and committed the ticket under its
   name with no handoff note, so ship had nothing to read.
 - The panel shows the size of each ticket's change for every run, not only Workflow runs.
+- A ticket that waited for another no longer keeps its "waits for …" reason after it moves on.
 
 ### How to update
 
