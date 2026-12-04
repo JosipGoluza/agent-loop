@@ -3,6 +3,13 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org/); before 1.0, a
 minor version can change configuration keys, and its entry says how to update.
 
+## 0.10.2 (2026-12-04)
+
+### Fixed
+
+- **ship** publishes exactly the commits `stack build` built.
+- **ship** finds a hand-squashed ticket's commits after the ticket below it was rebuilt.
+
 ## 0.10.1 (2026-12-04)
 
 ### Fixed
