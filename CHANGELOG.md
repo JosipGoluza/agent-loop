@@ -3,6 +3,35 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org/); before 1.0, a
 minor version can change configuration keys, and its entry says how to update.
 
+## Unreleased (0.11.0)
+
+One engine and four skills. Released together with the reworked panel.
+
+### Changed
+
+- **One engine everywhere.** Claude Code now runs the sprint with `agentloop.py run --detach`,
+  the same Python runner as Codex, Cursor and the terminal. The Claude Code Workflow engine
+  (`workflows/sprint.js`) and the `wf` command are gone. Follow a run in the agent-loop panel or
+  with `/agent-loop:sprint status`.
+- **Four skills: `setup`, `sprint`, `ship`, `ingest`.**
+  - `ticket` is `sprint` with one id. A ticket you name runs even when it is blocked.
+  - `status` is `/agent-loop:sprint status [run]`.
+  - `brief` is gone: the session hook gives the brief, and names the commands to refresh it and
+    to report on a run.
+
+### Fixed
+
+- The runner gives a failed handoff agent a second try. After two failures the ticket needs you
+  and nothing is committed. Before, it gave up after one try and committed the ticket under its
+  name with no handoff note, so ship had nothing to read.
+- The panel shows the size of each ticket's change for every run, not only Workflow runs.
+
+### How to update
+
+Nothing to change in `config.json`. Replace `/agent-loop:ticket <id>` with
+`/agent-loop:sprint <id>`, and `/agent-loop:status` with `/agent-loop:sprint status`. A Workflow
+run still in progress from 0.10 cannot be resumed; start the tickets again.
+
 ## 0.10.1 (2026-12-04)
 
 ### Fixed
