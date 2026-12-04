@@ -50,8 +50,11 @@ id, that the agent-loop panel (`/agent-loop-panel` in Claude Code) shows its pro
 $AL status [run id]          # the latest run if you give no id; --json for all the data
 ```
 
+The report starts with the run's `liveness`: `running`, `quiet`, `stopped` or `finished`.
+
 **While the run continues:** the stage of each ticket and how long it has run. The last lines of
-the log show this.
+the log show this. `quiet` means the runner is alive but nothing has written to `run.json` or a
+log for 10 minutes or more: an agent may be hung, so check the newest stage log in the run folder.
 
 **When `finished` has a value,** report:
 
@@ -78,5 +81,6 @@ Refer the user to the ship skill for the ready tickets.
 the user wants to continue. If yes, run `$AL run --resume <run> --build --detach`: it reuses the
 plans and starts the implementation.
 
-**If a run stopped** before it finished (no `finished` value, and its `pid` does not run),
-continue it with `$AL run --resume <run> --detach`. It reuses the agent results it already has.
+**If a run stopped** before it finished (`liveness: stopped`: its heartbeat is stale and its
+runner no longer runs), continue it with `$AL run --resume <run> --detach`. It reuses the agent
+results it already has.

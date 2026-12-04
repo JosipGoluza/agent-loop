@@ -19,6 +19,13 @@ One engine and four skills. Released together with the reworked panel.
   - `brief` is gone: the session hook gives the brief, and names the commands to refresh it and
     to report on a run.
 
+### Added
+
+- A running run refreshes `heartbeat.json` in its run folder every few seconds, even during a
+  long agent call. `agentloop.py status` (text and `--json`) reports the run's `liveness`:
+  `running`, `quiet` (alive, nothing written for 10 minutes), `stopped` (no heartbeat and the
+  runner is gone; it says how to resume) or `finished`.
+
 ### Fixed
 
 - The runner gives a failed handoff agent a second try. After two failures the ticket needs you
