@@ -16,14 +16,16 @@ follows. A combine finding is shown, not a stop. A ticket that fails stops its s
 
 - the resolve agent could not resolve the conflicts: the rebase is aborted, the user rebases;
 - its checks fail: the branch is left as it is, and the handoff says so (`checksFailed:`,
-  `resolved:`), so that the next `build` checks it again;
+  `resolved:`), so that the next `build` checks it again; `belowWas:` (the tip of the ticket
+  below before this build rebased it) also stays until the ticket is built;
 - the combine review itself failed: the next `build` retries it.
 
 Nothing is resumed: `build` runs from the start each time, and tickets that already sit on the
 one below do not move.
 
 Nothing here pushes. The commands for the push, the pull requests and `gh stack link` are
-printed for the ship skill to run after the user approves them.
+printed for the ship skill to run after the user approves them. They push the commits `build`
+built, not whatever the branches are by then, and `verify` checks first that no branch moved.
 """
 
 from __future__ import annotations
@@ -69,6 +71,20 @@ def rebasing(wt: str | Path) -> bool:
     return (d / "rebase-merge").exists() or (d / "rebase-apply").exists()
 
 
+def worktree_stop(wt: str | Path) -> str:
+    """Why a ticket's worktree cannot be built as it stands, or ''."""
+    if not Path(wt).is_dir():
+        return f"the worktree {wt} is gone"
+    if rebasing(wt):
+        return (f"a rebase is in progress in its worktree: finish it (`git -C {wt} rebase --continue`) "
+                f"or abort it (`git -C {wt} rebase --abort`), then run ship again")
+    status = git(wt, "status", "--porcelain", "--untracked-files=no").stdout  # not out(): its strip() eats the first " M"
+    unstaged = [line for line in status.splitlines() if line[1:2] not in (" ", "")]
+    if unstaged:
+        return "it has unstaged changes made after the loop: " + ", ".join(line[3:] for line in unstaged)
+    return ""
+
+
 def unmerged(wt: str | Path) -> list[str]:
     return out(wt, "diff", "--name-only", "--diff-filter=U").splitlines()
 
@@ -79,14 +95,16 @@ NO_EDITOR = {"GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"}
 def own_commits(wt: str | Path, t: dict, onto: str = "") -> list[str] | None:
     """A ticket's own commits, oldest first: its handoff `commit:` and every commit after it.
     When the developer rebased it by hand, that commit is gone: then they are the commits on top
-    of `onto`, if it sits on it, else on top of the branch it does sit on. [] when it has none yet
-    (staged only); None when unknown."""
+    of `onto`, if it sits on it, else on top of the tip the ticket below had before this build
+    rewrote it, else on top of the branch it does sit on. [] when it has none yet (staged only);
+    None when unknown."""
     c = t.get("commit") or ""
     if not c:
         return []
     if rev(wt, c) and is_ancestor(wt, c, "HEAD"):
         return out(wt, "rev-list", "--reverse", "--first-parent", f"{c}^..HEAD").splitlines() or None
-    for below in (onto, t.get("sitsOn") or ""):  # `sitsOn`: the branch ship found under it (`sits_on`)
+    # `belowWas`: its parent's tip before this build (`build`); `sitsOn`: the branch ship found under it (`sits_on`)
+    for below in (onto, t.get("belowWas") or "", t.get("sitsOn") or ""):
         commit = rev(wt, below) if below else ""
         if commit and is_ancestor(wt, commit, "HEAD"):
             return out(wt, "rev-list", "--reverse", "--first-parent", f"{commit}..HEAD").splitlines() or None
@@ -454,19 +472,16 @@ class Builder:
     def prepare(self, t: dict, onto: str) -> tuple[list[str], str]:
         """Commit what is staged and make the ticket one commit. (its commits, '') or ([], why it stops)."""
         wt = t["worktree"]
-        if not Path(wt).is_dir():
-            return [], f"the worktree {wt} is gone"
-        if rebasing(wt):
-            return [], (f"a rebase is in progress in its worktree: finish it (`git -C {wt} rebase --continue`) "
-                        f"or abort it (`git -C {wt} rebase --abort`), then run ship again")
-        unstaged = [line for line in out(wt, "status", "--porcelain", "--untracked-files=no").splitlines()
-                    if line[1:2] not in (" ", "")]
-        if unstaged:
-            return [], "it has unstaged changes made after the loop: " + ", ".join(line[3:] for line in unstaged)
+        stop = worktree_stop(wt)
+        if stop:
+            return [], stop
         own = own_commits(wt, t, onto)
         if own is None:
-            return [], (f"its handoff commit {t.get('commit', '')[:12]} is no longer on its branch, and the branch does "
-                        f"not sit on {onto}, so its own commits are unknown. Rebase it onto {onto} by hand and run ship again.")
+            was = t.get("belowWas") or ""
+            where = (f"sits neither on {onto} nor on {was[:12]}, where {onto} was before this ship rebuilt it"
+                     if was and was != rev(wt, onto) else f"does not sit on {onto}")
+            return [], (f"its handoff commit {t.get('commit', '')[:12]} is no longer on its branch, and the branch {where}, "
+                        f"so its own commits are unknown. Rebase it onto {onto} by hand and run ship again.")
         if own and own[0] != t.get("commit"):  # rebased by hand: its first own commit is the new handoff commit
             theirs = refs_inside(wt, f"{own[0]}^", t["branch"])
             if theirs:  # not its own commits: squashing or moving them would rewrite another branch's work
@@ -568,11 +583,17 @@ class Builder:
             stopped = None
             prev = ""
             mine = {self.trunk} | {t["branch"] for t in s["tickets"]}
+            was = {t["branch"]: rev(t["worktree"], "HEAD") for t in s["tickets"] if Path(t["worktree"]).is_dir()}
+            for t in s["tickets"]:  # before anything is rebased: a build that stops early must not lose it
+                if not t.get("belowWas") and was.get(t["parent"]):
+                    t["belowWas"] = was[t["parent"]]
+                    self.note(t, "belowWas", t["belowWas"])
             for t in s["tickets"]:
                 if stopped:
                     t.update(status="waiting", reason=f"waits for {self.ref(stopped)}")
                     continue
                 wt = t["worktree"]
+                t["belowWas"] = t.get("belowWas") or ""
                 onto = onto_for(t, self.trunk, s["anchor"])
                 ahead = 0 if t["parent"] in mine else unpushed(wt, t["parent"])
                 if ahead:
@@ -583,14 +604,19 @@ class Builder:
                         f"origin is the newer one, bring the local branch up to date instead. Then run ship again.")}
                 elif t["rebase"]:
                     r = self.ticket(t, onto, prev)
+                elif why := worktree_stop(wt):
+                    r = {"status": "stopped", "reason": why}
                 else:
-                    error = self.commit_staged(t) if Path(wt).is_dir() else f"the worktree {wt} is gone"
+                    error = self.commit_staged(t)
                     r = {"status": "stopped", "reason": f"the commit failed: {error}"} if error else {"status": "built"}
                 t.update(r)
+                if r["status"] == "built":
+                    self.note(t, "belowWas", None)  # the parent's old tip is only needed until this ticket sits on the new one
                 if r["status"] == "built" and Path(wt).is_dir():
                     self.risk(t, onto)
                 t["commit"] = out(wt, "rev-parse", "HEAD") if Path(wt).is_dir() else ""
                 t["stat"] = out(wt, "diff", "--stat", onto, "HEAD") if Path(wt).is_dir() else ""
+                t["remoteCommit"] = rev(wt, f"refs/remotes/origin/{t['branch']}")  # the push's lease
                 if r["status"] != "built":
                     stopped = t["id"]
                 prev = t["id"]
@@ -611,8 +637,12 @@ def commands(stacks: list[dict], repo: str, root: str, state_dir: Path, prs: lis
             continue
         cmds, built = [], [t for t in s["tickets"] if t.get("status") == "built"]
         for t in built:
-            q = shlex.quote
-            cmds.append(f"git -C {q(t['worktree'])} push --force-with-lease -u origin {q(t['branch'])}")
+            q, wt, branch = shlex.quote, shlex.quote(t["worktree"]), t["branch"]
+            # Exactly the built commit, and only over the remote branch seen at build time (none: it must not exist).
+            # `-u` sets no upstream for a commit as the source, so `branch --set-upstream-to` does.
+            cmds.append(f"git -C {wt} push --force-with-lease={q(f'refs/heads/{branch}:' + (t.get('remoteCommit') or ''))} "
+                        f"origin {q(t['commit'] + ':refs/heads/' + branch)}")
+            cmds.append(f"git -C {wt} branch --set-upstream-to={q('origin/' + branch)} {q(branch)}")
             pr = by_head.get(t["branch"])
             if pr:
                 cmds.append(f"gh pr edit {pr['number']} -R {q(repo)} --base {q(t['parent'])}")
@@ -625,6 +655,50 @@ def commands(stacks: list[dict], repo: str, root: str, state_dir: Path, prs: lis
             cmds.append(f"cd {shlex.quote(root)} && gh stack link " + " ".join(
                 [str(n) for n in s["anchor"]["prs"]] + [shlex.quote(t["branch"]) for t in built]))
         s["commands"] = cmds
+
+
+def built_record(stacks: list[dict], ref: Callable[[str], str]) -> dict:
+    """What `build` built in each stack it gives commands for, so that `verify` can tell, before
+    the push, whether a branch moved since."""
+    record = []
+    for s in stacks:
+        if not s.get("commands"):
+            continue
+        built = [t for t in s["tickets"] if t.get("status") == "built"]
+        by_branch = {t["branch"]: t["id"] for t in built}
+        record.append({"tickets": [{"id": t["id"], "ref": ref(t["id"]), "worktree": t["worktree"], "branch": t["branch"],
+                                    "commit": t["commit"],
+                                    "below": by_branch.get(t["parent"], "")}
+                                   for t in built]})
+    return {"stacks": record}
+
+
+def verify(record: dict) -> list[str]:
+    """Each built ticket that is no longer what `build` built and checked, with why, including one with
+    uncommitted changes to tracked files in its worktree. Changes nothing."""
+    problems = []
+    again = "; run ship again"
+    for s in record.get("stacks") or []:
+        by_id = {t["id"]: t for t in s["tickets"]}
+        for t in s["tickets"]:
+            wt, ref, built = t["worktree"], t["ref"], t["commit"]
+            if not Path(wt).is_dir():
+                problems.append(f"{ref}: its worktree {wt} is gone{again}")
+                continue
+            if rebasing(wt):
+                problems.append(f"{ref}: a rebase is in progress in {wt}{again} once it is finished or aborted")
+            if git(wt, "diff", "--quiet", "HEAD").returncode != 0:  # staged or unstaged tracked changes
+                problems.append(f"{ref}: its worktree {wt} has changes that are not in the built {built[:7]}{again}")
+            head = rev(wt, f"refs/heads/{t['branch']}")
+            if head != built:
+                problems.append(f"{ref}: its branch is {head[:7] or 'gone'}, not the built {built[:7]}{again}")
+            below = by_id.get(t.get("below") or "")
+            if below:
+                now = rev(wt, f"refs/heads/{below['branch']}")
+                if now != below["commit"]:
+                    problems.append(f"{ref}: {below['ref']} below it is {now[:7] or 'gone'}, not the built "
+                                    f"{below['commit'][:7]} it sits on{again}")
+    return problems
 
 
 def gh_stack_installed() -> bool:

@@ -123,6 +123,19 @@ class ShipStackTest(unittest.TestCase):
         self.assertFalse(out["link"])
         self.assertNotIn("gh stack link", "\n".join(out["stacks"][0]["commands"]))
 
+    def test_chains_mode_stops_a_ticket_with_unstaged_changes(self):
+        self.configure(stack="chains")
+        self.start("1")
+        self.finish_ready("1")
+        self.stack("build")
+        with (self.worktree("1") / "t1.py").open("a") as f:
+            f.write("y = 2\n")
+        out = self.stack("build")
+        ticket = out["stacks"][0]["tickets"][0]
+        self.assertEqual(ticket["status"], "stopped")
+        self.assertIn("unstaged changes", ticket["reason"])
+        self.assertEqual(out["stacks"][0]["commands"], [])
+
     def test_staged_tickets_are_committed_with_their_message(self):
         self.tearDown()
         Repo.setUp(self, commits=False)
@@ -161,6 +174,46 @@ class ShipStackTest(unittest.TestCase):
         git("-C", wt, "commit", "-qm", "fix: more")
         out = self.stack("plan")
         self.assertEqual([(x["id"], x["commits"]) for x in out["squash"]], [("3", 2)])
+
+    def test_a_ticket_squashed_by_hand_follows_the_ticket_below_when_the_build_moves_it(self):
+        """#3 sits on #2; the developer squashed #3 by hand, so its handoff commit is gone. The trunk
+        moved, so the build rebuilds #1 and #2 first: #3's own commits are those on #2's old tip."""
+        self.finished(["1", "2", "3"])
+        self.stack("build")
+        wt3, wt2 = str(self.worktree("3")), str(self.worktree("2"))
+        old2 = git("-C", wt2, "rev-parse", "HEAD")
+        Path(wt3, "more.py").write_text("m = 1\n")
+        git("-C", wt3, "add", "more.py")
+        git("-C", wt3, "commit", "-qm", "fix: more")
+        git("-C", wt3, "reset", "-q", "--soft", "feat/2-two")
+        git("-C", wt3, "commit", "-qm", "feat: ticket 3, squashed")
+        (self.clone / "main.py").write_text("m = 0\n")
+        git("-C", str(self.clone), "add", "main.py")
+        git("-C", str(self.clone), "commit", "-qm", "trunk moved")
+        git("-C", str(self.clone), "push", "-q", "origin", "main")
+        out = self.stack("build")
+        s = out["stacks"][0]
+        self.assertEqual([t["status"] for t in s["tickets"]], ["built"] * 3, s["tickets"])
+        new2 = git("-C", wt2, "rev-parse", "HEAD")
+        self.assertNotEqual(new2, old2)
+        self.assertEqual(git("-C", wt3, "rev-parse", "HEAD^"), new2)
+        self.assertEqual(git("-C", wt3, "log", "--format=%s", "feat/2-two..HEAD"), "feat: ticket 3, squashed")
+        self.assertEqual(git("-C", wt3, "diff", "--name-only", "feat/2-two", "HEAD"), "more.py\nt3.py")
+        self.assertTrue(Path(wt3, "main.py").is_file())
+        self.assertIn(f"commit: {git('-C', wt3, 'rev-parse', 'HEAD')}", (self.state / "handoffs" / "3.md").read_text())
+
+    def test_own_commits_are_unknown_when_nothing_below_is_in_the_history(self):
+        self.finished(["1", "2", "3"])
+        self.stack("build")
+        wt3 = str(self.worktree("3"))
+        handoff = git("-C", wt3, "rev-parse", "HEAD")
+        git("-C", wt3, "commit", "-q", "--amend", "-m", "feat: ticket 3, reworded")
+        git("-C", wt3, "rebase", "-q", "--onto", "origin/main", "feat/2-two")  # on none of the refs offered
+        t = {"commit": handoff, "sitsOn": "feat/2-two", "belowWas": git("-C", wt3, "rev-parse", "feat/1-one")}
+        self.assertIsNone(stacking.own_commits(wt3, t, "feat/2-two"))
+        builder = stacking.Builder({}, {"base": "main"}, self.state, self.state / "runs" / "x", None)
+        _, why = builder.prepare({**t, "id": "3", "worktree": wt3, "branch": "feat/3-three"}, "feat/2-two")
+        self.assertIn(f"sits neither on feat/2-two nor on {t['belowWas'][:12]}, where feat/2-two was before", why)
 
     def conflicting(self):
         """Tickets 1 and 3 both change a.py, each in its one handoff commit; 3 finishes last, so it
@@ -245,6 +298,83 @@ class ShipStackTest(unittest.TestCase):
         self.assertEqual(t3["status"], "built")
         self.assertEqual(t3["findings"], [])
         self.assertNotIn("combineFindings:", (self.state / "handoffs" / "3.md").read_text())
+
+    def built_two(self):
+        """Tickets 1 and 3 built into one stack, 3 on top of 1."""
+        self.start("1", "3")
+        self.finish_ready("1")
+        self.finish_ready("3", change="three = 3\n")
+        stacking.set_meta(self.state / "handoffs" / "3.md", "updated", "2099-01-01T00:00:00")
+        out = self.stack("build")
+        self.assertEqual([t["status"] for t in out["stacks"][0]["tickets"]], ["built", "built"])
+        return out
+
+    def verify(self, out):
+        """`stack verify` on the build's file: (exit code, output)."""
+        import subprocess
+        r = subprocess.run([sys.executable, str(Path(stacking.__file__).with_name("agentloop.py")), "stack", "verify",
+                            out["built"]], capture_output=True, text=True)
+        return r.returncode, r.stdout.strip()
+
+    def amend(self, tid):
+        wt = self.worktree(tid)
+        (wt / f"amended{tid}.py").write_text("a = 1\n")
+        git("-C", str(wt), "add", f"amended{tid}.py")
+        git("-C", str(wt), "commit", "-q", "--amend", "--no-edit")
+
+    def test_verify_passes_when_nothing_moved(self):
+        out = self.built_two()
+        self.assertEqual(self.verify(out), (0, "ok"))
+
+    def test_verify_fails_for_both_tickets_when_the_lower_one_changed_after_build(self):
+        out = self.built_two()
+        self.amend("1")
+        code, text = self.verify(out)
+        self.assertEqual(code, 1, text)
+        lines = text.splitlines()
+        self.assertTrue(any(line.startswith("#1: its branch is") for line in lines), text)
+        self.assertTrue(any(line.startswith("#3: #1 below it is") for line in lines), text)
+
+    def test_verify_fails_when_the_upper_ticket_changed_after_build(self):
+        out = self.built_two()
+        self.amend("3")
+        code, text = self.verify(out)
+        self.assertEqual(code, 1, text)
+        self.assertEqual([line.split(":")[0] for line in text.splitlines()], ["#3"], text)
+        self.assertIn("run ship again", text)
+
+    def test_verify_fails_while_a_rebase_is_in_progress(self):
+        out = self.built_two()
+        wt = self.worktree("3")
+        stacking.git(wt, "rebase", "--exec", "false", "HEAD^", env=stacking.NO_EDITOR)  # stops after its one commit
+        self.assertTrue(stacking.rebasing(wt))
+        code, text = self.verify(out)
+        self.assertEqual(code, 1, text)
+        self.assertIn("#3: a rebase is in progress", text)
+
+    def test_the_push_commands_publish_the_built_commit_with_an_explicit_lease(self):
+        out = self.built_two()
+        s = out["stacks"][0]
+        for t in s["tickets"]:
+            branch, built = t["branch"], t["commit"]
+            push = next(c for c in s["commands"] if " push " in c and branch in c)
+            self.assertIn(f"--force-with-lease=refs/heads/{branch}: ", push)  # no remote branch yet: it must not exist
+            self.assertTrue(push.endswith(f"origin {built}:refs/heads/{branch}"), push)
+            self.assertNotIn(" -u ", push)
+        # run them: origin gets exactly the built commits, and the branches track them
+        wt1 = self.worktree("1")
+        for c in s["commands"]:
+            if c.startswith("git "):
+                import subprocess
+                subprocess.run(c, shell=True, check=True, capture_output=True)
+        for t in s["tickets"]:
+            self.assertEqual(git("-C", str(wt1), "rev-parse", f"origin/{t['branch']}"), t["commit"])
+            self.assertEqual(git("-C", str(wt1), "rev-parse", "--abbrev-ref", f"{t['branch']}@{{u}}"), f"origin/{t['branch']}")
+        # the next build leases on the commit now on origin
+        self.amend("1")
+        again = self.stack("build")
+        push = next(c for c in again["stacks"][0]["commands"] if " push " in c and "feat/1-one" in c)
+        self.assertIn(f"--force-with-lease=refs/heads/feat/1-one:{s['tickets'][0]['commit']} ", push)
 
     def test_the_tickets_below_a_stop_publish_when_built_on_their_own(self):
         self.conflicting()

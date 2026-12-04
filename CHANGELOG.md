@@ -32,6 +32,13 @@ Nothing to change in `config.json`. Replace `/agent-loop:ticket <id>` with
 `/agent-loop:sprint <id>`, and `/agent-loop:status` with `/agent-loop:sprint status`. A Workflow
 run still in progress from 0.10 cannot be resumed; start the tickets again.
 
+## 0.10.2 (2026-12-04)
+
+### Fixed
+
+- **ship** publishes exactly the commits `stack build` built.
+- **ship** finds a hand-squashed ticket's commits after the ticket below it was rebuilt.
+
 ## 0.10.1 (2026-12-04)
 
 ### Fixed
