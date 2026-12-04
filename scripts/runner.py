@@ -615,7 +615,7 @@ class Loop:
         diff = git_out(t["worktree"], "diff", "--cached", t["base"])
         if len(diff) > 40000:
             diff = diff[:40000] + "\n… (diff truncated; read the rest with git if you can)"
-        h = self.call(t, "handoff", "handoff", render(
+        prompt = render(
             "handoff", **self.values(t, status=status, plan=plan.get("planMarkdown") or plan.get("summary", ""),
                                      stat=git_out(t["worktree"], "diff", "--cached", "--stat", t["base"]), diff=diff,
                                      lastReview=last, whyNote=f"Why it needs a human: {res['why']}." if res["why"] else "",
@@ -624,7 +624,13 @@ class Loop:
                                                       "separately as pre-existing; do not repeat them in openFindings):\n"
                                                       + "\n".join(f"- {finding_text(f).splitlines()[0]}" for f in pre)) if pre else "",
                                      riskNote=(f"This change touches sensitive paths ({', '.join(sensitive)}); say in `risk` what a "
-                                               "human reviewer must check there.") if sensitive else "")), "handoff")
+                                               "human reviewer must check there.") if sensitive else ""))
+        # The handoff writes the note that ship reads and the commit that waiting tickets build on:
+        # a failed agent gets a second try, and two failures leave nothing to ship or build on.
+        retried = (self.run.dir / f"{t['id']}.handoff2.json").is_file()  # a resume reuses the retry's answer
+        h = (None if retried else self.call(t, "handoff", "handoff", prompt, "handoff")) or self.call(t, "handoff2", "handoff", prompt, "handoff")
+        if not h and res["status"] == "ready":
+            res.update(status="needs-human", why="the handoff step failed twice; run the ticket again")
         if res["status"] == "ready" and self.commits:
             res["commit"], error = commit_ticket(t["worktree"], ((h or {}).get("commitMessage") or "").strip() or t["name"], t["base"])
             if error:

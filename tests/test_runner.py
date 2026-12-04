@@ -57,7 +57,7 @@ class FakeAdapter:
             return {"findings": []}
         if label.startswith("verify"):
             return {"verdict": "refuted" if self.refute else "confirmed", "severity": "major", "reason": "checked"}
-        if label == "handoff":
+        if label.startswith("handoff"):
             return {"summary": f"Did {tid}.", "decisions": ["Keep it simple."], "followUps": [], "openFindings": [],
                     "commitMessage": f"feat: ticket {tid}", "prTitle": f"Ticket {tid}", "prChanges": ["Adds it"]}
         raise AssertionError(label)
@@ -145,6 +145,46 @@ class LoopTest(unittest.TestCase):
         summary = self.execute(self.make_run(["3", "7"]), flaky)
         self.assertEqual([r["ref"] for r in summary["ready"]], ["#7"])
         self.assertEqual(summary["needsHuman"][0]["question"], "implementer failed")
+
+    def handoff_fails(self, tid, times):
+        """An adapter whose handoff agent for `tid` fails `times` times; records the handoff labels."""
+        labels, fake = [], FakeAdapter()
+
+        def adapter(**kw):
+            name = Path(kw["log_path"]).name
+            if name.startswith(f"{tid}.handoff"):
+                labels.append(name.split(".")[1])
+                if len(labels) <= times:
+                    raise RuntimeError("the agent died")
+            return fake(**kw)
+        return adapter, labels
+
+    def test_a_handoff_that_fails_once_gets_a_second_try(self):
+        adapter, labels = self.handoff_fails("3", 1)
+        summary = self.execute(self.make_run(["3"]), adapter)
+        self.assertEqual(labels, ["handoff", "handoff2"])
+        self.assertEqual(summary["ready"][0]["commitMessage"], "feat: ticket 3")
+        self.assertEqual(al.read_handoff(self.tmp / "handoffs" / "3.md")["status"], "ready")
+        again = self.execute(runner.Run.load(self.tmp / "runs" / "r1"), FakeAdapter(fail=True))  # a resume calls no agent
+        self.assertEqual(again["ready"], summary["ready"])
+
+    def test_a_handoff_that_fails_twice_needs_you_and_its_waiter_is_deferred(self):
+        adapter, labels = self.handoff_fails("3", 2)
+        run = self.make_run(["3", "7"], commitAtHandoff=True)
+        run.tickets[1]["waitFor"] = ["3"]
+        run.save()
+
+        def stack(*a):
+            raise AssertionError("never stacked on unfinished work")
+        with redirect_stdout(io.StringIO()):
+            summary = runner.Loop(run, adapter, lambda worktree, checks: [], stack=stack).execute()
+        self.assertEqual(labels, ["handoff", "handoff2"])
+        self.assertEqual(summary["ready"], [])
+        # no note to ship from and no commit: /w/3 is no repository, so a commit would have failed differently
+        self.assertEqual([(n["ref"], n["question"]) for n in summary["needsHuman"]],
+                         [("#3", "the handoff step failed twice; run the ticket again")])
+        self.assertEqual(summary["deferred"], [{"id": "7", "ref": "#7", "reason": "waits on #3, which did not finish ready"}])
+        self.assertEqual(al.read_handoff(self.tmp / "handoffs" / "3.md")["status"], "needs-human")
 
     def test_refuted_findings_do_not_block(self):
         fake = FakeAdapter(refute=True)
@@ -396,7 +436,7 @@ class GitAdapter:
             return {"summary": "combined", "checks": [], "stuck": None, "responses": []}
         if label.startswith("review"):
             return {"findings": []}
-        if label == "handoff":
+        if label.startswith("handoff"):
             return {"summary": f"Did {tid}.", "decisions": [], "followUps": [], "openFindings": [],
                     "commitMessage": f"feat: ticket {tid}", "prTitle": f"Ticket {tid}", "prChanges": []}
         raise AssertionError(label)
