@@ -182,9 +182,19 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(summary["ready"], [])
         # no note to ship from and no commit: /w/3 is no repository, so a commit would have failed differently
         self.assertEqual([(n["ref"], n["question"]) for n in summary["needsHuman"]],
-                         [("#3", "the handoff step failed twice; run the ticket again")])
+                         [("#3", "the handoff step failed twice; `agentloop.py run --resume r1` tries only the handoff again")])
         self.assertEqual(summary["deferred"], [{"id": "7", "ref": "#7", "reason": "waits on #3, which did not finish ready"}])
         self.assertEqual(al.read_handoff(self.tmp / "handoffs" / "3.md")["status"], "needs-human")
+        # the resume it suggests calls only the handoff again: every other answer is saved
+        fake, calls = FakeAdapter(), []
+
+        def counting(**kw):
+            calls.append(Path(kw["log_path"]).name.split(".")[1])
+            return fake(**kw)
+        run = runner.Run.load(self.tmp / "runs" / "r1")
+        with redirect_stdout(io.StringIO()):
+            runner.Loop(run, counting, lambda worktree, checks: [], stack=stack).execute()
+        self.assertEqual([c for c in calls if not c.startswith("handoff")], [])
 
     def test_refuted_findings_do_not_block(self):
         fake = FakeAdapter(refute=True)

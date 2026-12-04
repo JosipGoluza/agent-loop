@@ -46,6 +46,8 @@ const LISTING = [
   '824.review-standards.json', '825.implement.prompt.md', '825.implement.json', 'run.json', 'log.txt',
 ].map(name => ({ name, kind: 'file', size: 1, mtimeMs: NOW, isLink: false }))
 
+let runAgeMs = 2000 // how long ago run.json was written
+
 function project(on: any) {
   on('session.root', () => ({ value: '/repo' }))
   on('process.run', (_: unknown, e: any) => {
@@ -62,7 +64,7 @@ function project(on: any) {
   on('fs.exists', (_: unknown, e: any) => ({ value: e.path === `${STATE}/config.json` || e.path === `${STATE}/runs` }))
   on('fs.list', (_: unknown, e: any) =>
     ({ value: e.path === `${STATE}/runs` ? [{ name: '20261027-113232', kind: 'dir', size: 0, mtimeMs: NOW, isLink: false }] : LISTING }))
-  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: NOW - 2000, isLink: false } }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: NOW - runAgeMs, isLink: false } }))
   on('fs.read', (_: unknown, e: any) => (e.path in FILES ? { value: FILES[e.path] } : { deny: 'ENOENT' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
 }
@@ -140,4 +142,19 @@ test('without a run the band makes way', async ($, on) => {
   const band = await $.ui.mount({ ...BAND(8), surface: 'terminal' })
   expect((await band.find({ type: 'Text' }))?.text).toBe('engine band')
   await band.unmount()
+})
+
+test('a run with no sign of life for 15 minutes shows as stalled', async ($, on) => {
+  runAgeMs = 20 * 60 * 1000
+  try {
+    project(on)
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    const band = await $.ui.mount({ ...BAND(8), surface: 'terminal' })
+    const header = (await band.find({ type: 'Text', text: /agent-loop/ }))?.text
+    expect(header).toMatch(/no progress for 15 min \(stopped\?\)/)
+    expect(header).not.toMatch(/running/)
+    await band.unmount()
+  } finally {
+    runAgeMs = 2000
+  }
 })

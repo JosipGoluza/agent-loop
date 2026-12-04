@@ -635,7 +635,8 @@ class Loop:
         retried = (self.run.dir / f"{t['id']}.handoff2.json").is_file()  # a resume reuses the retry's answer
         h = (None if retried else self.call(t, "handoff", "handoff", prompt, "handoff")) or self.call(t, "handoff2", "handoff", prompt, "handoff")
         if not h and res["status"] == "ready":
-            res.update(status="needs-human", why="the handoff step failed twice; run the ticket again")
+            res.update(status="needs-human", why=f"the handoff step failed twice; `agentloop.py run --resume {self.run.id}` "
+                                                 "tries only the handoff again")
         if res["status"] == "ready" and self.commits:
             res["commit"], error = commit_ticket(t["worktree"], ((h or {}).get("commitMessage") or "").strip() or t["name"], t["base"])
             if error:
