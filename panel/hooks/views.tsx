@@ -444,9 +444,10 @@ function keyBar(el: ElementTable, v: PaneView) {
   return (
     <Box flexDirection="row" gap={2} marginTop={1}>
       {keys.map(k => (
-        <Button key={`key-${k.id}`} label={k.label} hotkey={k.hotkey} plain dimColor onPress={() => run[k.id]?.()} />
+        // while the filter field is open its letters are the person's text, not hotkeys
+        <Button key={`key-${k.id}`} label={v.nav.filtering ? `${k.hotkey} ${k.label}` : k.label} {...(v.nav.filtering ? {} : { hotkey: k.hotkey })} plain dimColor onPress={() => run[k.id]?.()} />
       ))}
-      <Text dimColor>enter open</Text>
+      {kindOf(v.nav) !== 'agent' && <Text dimColor>enter open</Text>}
     </Box>
   )
 }

@@ -61,6 +61,7 @@ async function tick($: EngineInterface, force = false) {
 async function focusRow($: EngineInterface, key: string | undefined) {
   if (!key) return
   await update($, nav, n => focused(n, key))
+  // The ▸ pointer follows the state either way; the ring moves where the surface can move it.
   await $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
 }
 
@@ -115,21 +116,22 @@ export const register: Register = on => {
   })
 
   // Escape undoes one layer (help, filter, screen) before it closes the pane; the arrows move
-  // between rows where there are rows. Other keys go on: the Buttons' hotkeys, Tab, scrolling.
-  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
-    const n = await read($, nav)
-    if (e.key === 'escape') {
-      const after = escaped(n)
-      if (!after) return next(e)
-      await setNav($, () => after)
-      return {}
-    }
-    if ((e.key === 'down' || e.key === 'up') && kindOf(n) !== 'agent' && !n.filtering) {
-      await move($, e.key === 'down' ? 1 : -1)
-      return {}
-    }
-    return next(e)
+  // between rows where there are rows. A key hook has 50 ms: it decides from one read, answers at
+  // once, and does the work after. Other keys never reach these hooks: hotkeys, Tab, scrolling.
+  on('ui.key', { component: 'Pane', requestId: PANE, key: 'escape' }, async ($, e, next) => {
+    const after = escaped(await read($, nav))
+    if (!after) return next(e)
+    void setNav($, () => after)
+    return {}
   })
+  for (const key of ['up', 'down'] as const) {
+    on('ui.key', { component: 'Pane', requestId: PANE, key }, async ($, e, next) => {
+      const n = await read($, nav)
+      if (kindOf(n) === 'agent' || n.filtering) return next(e) // there the arrows scroll, or edit the field
+      void move($, key === 'down' ? 1 : -1)
+      return {}
+    })
+  }
 
   // The ring moved onto a row (Tab, a click, a press): remember it for the pointer and the way back.
   on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {

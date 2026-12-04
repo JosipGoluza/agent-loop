@@ -98,6 +98,7 @@ const sizeOf = (name: string) => (name === 'run.json' ? runJson().length : (fx.c
 const entry = (name: string, mtimeMs: number, kind = 'file') => ({ name, kind, size: sizeOf(name), mtimeMs, isLink: false })
 let reads: { name: string; offset?: number; length?: number }[] = [] // what the panel read of the run folder
 let copied: string[] = [] // what the panel put on the clipboard
+let diffs: string[] = [] // what each git diff --stat compared against
 
 // Returns the mocked clock: advancing it fires the panel's refresh timer.
 function project(on: any) {
@@ -107,7 +108,11 @@ function project(on: any) {
     const argv: string[] = e.argv
     if (argv[0] === 'kill') return { value: { exitCode: fx.pidAlive ? 0 : 1, stdout: '', stderr: '' } }
     if (argv.includes('--shortstat')) return { value: { exitCode: 0, stdout: ' 3 files changed, 120 insertions(+), 4 deletions(-)\n', stderr: '' } }
-    if (argv.includes('--stat')) return { value: { exitCode: 0, stdout: fx.stat, stderr: '' } }
+    if (argv.includes('merge-base')) return { value: { exitCode: 0, stdout: 'f0rk000\n', stderr: '' } }
+    if (argv.includes('--stat')) {
+      diffs.push(argv[argv.length - 1] as string)
+      return { value: { exitCode: 0, stdout: fx.stat, stderr: '' } }
+    }
     if (argv.includes('ls-files')) return { value: { exitCode: 0, stdout: 'app/new.py\n', stderr: '' } }
     return { value: { exitCode: 0, stdout: '/repo/.git\n', stderr: '' } }
   })
@@ -148,6 +153,7 @@ async function start($: any, on: any, change?: (f: Fixture) => void) {
   fx = fixture()
   reads = []
   copied = []
+  diffs = []
   change?.(fx)
   const clock = project(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
@@ -594,6 +600,7 @@ test('Enter on a ticket shows its plan, findings by severity, fixes, change, han
   expect(await text(ui, /→ fix 1/)).toMatch(/fix 1: Archived runs now skip the payload too\./)
   expect((await ui.find({ type: 'Code' }))?.text).toMatch(/2 files changed, 10 insertions/)
   expect(await text(ui, /against origin\/main/)).toBeDefined()
+  expect(diffs).toEqual(['f0rk000']) // from where it branched off, not the base's tip
   expect((await ui.find({ type: 'Markdown' }))?.text).toMatch(/Runs load without their payload/) // the note without its front matter
 
   await ui.press({ key: 'copy-branch' })
@@ -734,4 +741,25 @@ test('Escape undoes one layer at a time, help, filter field, screen, filter, the
   n = escaped(n)!
   expect(n.filter).toBe('')
   expect(escaped(n)).toBeUndefined() // nothing left: the pane closes as usual
+})
+
+test('an open agent is read again only when its files change', async ($, on) => {
+  const clock = await start($, on, f => {
+    f.files['824.review-spec.log'] = at('11:39:59')
+    f.contents['824.review-spec.log'] = CLAUDE_LOG
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't:824' })
+  await ui.press({ key: 'a:824:review-spec' })
+  const detailReads = () => reads.filter(r => r.name.startsWith('824.review-spec.')).length
+  const before = detailReads()
+  await clock.advance(1000)
+  await clock.advance(1000)
+  expect(detailReads()).toBe(before) // nothing changed: nothing read
+  fx.contents['824.review-spec.log'] = CLAUDE_LOG + JSON.stringify(claudeCall('Edit', { file_path: '/w/824/app/api.ts' }, 630004)) + '\n'
+  fx.files['824.review-spec.log'] = at('11:40:02')
+  await clock.advance(1000)
+  expect(detailReads()).toBeGreaterThan(before)
+  expect(await text(ui, /⚙ Edit/)).toMatch(/Edit \/w\/824\/app\/api\.ts/) // the feed shows the new call
+  await ui.unmount()
 })

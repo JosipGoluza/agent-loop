@@ -44,7 +44,10 @@ export function rows(s: Snapshot, nav: Nav, detail: Detail | null): string[] {
 // The row `delta` rows from the focused one, clamped; with none focused, the first or the last.
 export function moved(nav: Nav, all: string[], delta: number): string | undefined {
   if (!all.length) return undefined
-  const at = all.indexOf(nav.focus[screen(nav)] ?? '')
+  const key = nav.focus[screen(nav)] ?? ''
+  let at = all.indexOf(key)
+  // A focused agent that finished is gone from the run screen: go on from its ticket.
+  if (at < 0 && key.startsWith('a:')) at = all.indexOf(ticketKey(key.split(':')[1] ?? ''))
   if (at < 0) return delta > 0 ? all[0] : all[all.length - 1]
   return all[Math.max(0, Math.min(all.length - 1, at + delta))]
 }
@@ -93,7 +96,7 @@ export function keysFor(nav: Nav, detail: Detail | null): KeyHelp[] {
   }
   keys.push({ id: 'help', keys: '?', hotkey: '?', label: nav.help ? 'hide keys' : 'keys' })
   if (kind === 'run') keys.push({ id: 'close', keys: 'esc', label: nav.filter ? 'clear filter' : 'close pane' })
-  keys.push({ id: 'scroll', keys: 'pgup pgdn', label: 'scroll' })
+  keys.push({ id: 'scroll', keys: hasRows ? 'pgup pgdn' : '↑ ↓ pgup pgdn', label: 'scroll' })
   return keys
 }
 

@@ -84,6 +84,7 @@ export function forget() {
   cache.usage.clear()
   cache.tools.clear()
   cache.tails.clear()
+  lastDetail = null
 }
 
 // An agent result file: <ticket>.<label>.json, not a round, checks or the run's own files.
@@ -535,7 +536,10 @@ async function ticketDetail($: EngineInterface, p: Parsed, row: TicketRow, now: 
     const known = cache.diffs.get(key)
     if (known && now - known.at < DIFF_EVERY_MS) diffStat = known.value
     else {
-      const r = await $.process.run(['git', '-C', worktree, 'diff', '--stat', prep?.base || 'HEAD']).catch(() => ({ exitCode: 1, stdout: '' }))
+      // against where the ticket branched off its base, so a base that moved on adds nothing
+      const fork = prep?.base ? await $.process.run(['git', '-C', worktree, 'merge-base', prep.base, 'HEAD']).catch(() => ({ exitCode: 1, stdout: '' })) : null
+      const from = fork && fork.exitCode === 0 && fork.stdout.trim() ? fork.stdout.trim() : prep?.base || 'HEAD'
+      const r = await $.process.run(['git', '-C', worktree, 'diff', '--stat', from]).catch(() => ({ exitCode: 1, stdout: '' }))
       diffStat = r.exitCode === 0 ? r.stdout.trimEnd() : ''
       cache.diffs.set(key, { at: now, value: diffStat })
     }
@@ -617,11 +621,22 @@ async function agentDetail($: EngineInterface, p: Parsed, row: TicketRow, label:
   }
 }
 
+// The detail last read, and what it was read from: read again only when one of its files changed,
+// the ticket moved on, or (for a ticket) its diff is due. Each refresh while it shows asks.
+let lastDetail: { sig: string; at: number; detail: Detail | null } | null = null
+
 // The detail of what the person opened, in the run shown: null when it is not in that run.
 export async function loadDetail($: EngineInterface, item: NavItem, s: Snapshot): Promise<Detail | null> {
   const p = cache.parsed
   const row = s.tickets.find(t => t.id === item.id)
   if (!p || !row) return null
-  if (item.kind === 'ticket') return ticketDetail($, p, row, await $.clock.now())
-  return agentDetail($, p, row, item.label)
+  const prefix = item.kind === 'ticket' ? `${item.id}.` : `${item.id}.${item.label}.`
+  const files = [...p.entries.values()].filter(e => e.name.startsWith(prefix)).map(e => `${e.name}:${e.size}:${e.mtimeMs}`).sort()
+  const sig = [p.dir, JSON.stringify(item), row.stage, row.status, row.running.map(a => a.label).join(','), ...files].join('|')
+  const now = await $.clock.now()
+  const isDiffDue = item.kind === 'ticket' && now - (lastDetail?.at ?? 0) >= DIFF_EVERY_MS
+  if (lastDetail && lastDetail.sig === sig && !isDiffDue) return lastDetail.detail
+  const detail = item.kind === 'ticket' ? await ticketDetail($, p, row, now) : await agentDetail($, p, row, item.label)
+  lastDetail = { sig, at: now, detail }
+  return detail
 }
