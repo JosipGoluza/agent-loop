@@ -1,22 +1,38 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 
-import { forget, load } from './reader'
+import type { Nav, NavItem } from '../types'
+
+import { back, EMPTY, escaped, focused, kindOf, moved, opened, rows, screen, top } from './nav'
+import { forget, load, loadDetail } from './reader'
 import { band, pane } from './views'
+import type { Act } from './views'
 
 // A live view of the newest agent-loop run in this project. reader.ts turns the run folder into a
-// snapshot; views.tsx draws it. This module refreshes the snapshot and hooks the band and the pane.
+// snapshot, and the opened ticket or agent into its detail; nav.ts says what the keys do; views.tsx
+// draws it. This module keeps that state, refreshes it, and hooks the band, the pane and its keys.
 
 const PANE = 'agent-loop'
 const TICK_MS = 1000 // a live run refreshes every second: only what changed is read again
 const IDLE_MS = 5000 // a finished or stopped run, or none, every five
 const BAND_AFTER_MS = 30 * 60 * 1000 // the band shows a finished or stopped run this long, then makes way
 
-// Change the tag when Snapshot changes shape: it declines what an earlier version stored.
+// Change a tag when its value changes shape: it declines what an earlier version stored.
 const snapshot = atom({ plugin: 'agent-loop-panel', key: 'snapshot' } as const, null, { shape: 'snapshot-6' })
+const nav = atom({ plugin: 'agent-loop-panel', key: 'nav' } as const, EMPTY, { shape: 'nav-1' })
+const detail = atom({ plugin: 'agent-loop-panel', key: 'detail' } as const, null, { shape: 'detail-1' })
 
 let lastLoad = 0
 let inFlight: Promise<void> | null = null // a slow refresh (git in many worktrees) must not overlap the next
+
+// The detail of what is open, read again: on each refresh while it shows, and when it opens.
+async function refreshDetail($: EngineInterface) {
+  const item = top(await read($, nav))
+  const s = await read($, snapshot)
+  const next = item && s ? await loadDetail($, item, s) : null
+  const before = await read($, detail)
+  if (JSON.stringify(before) !== JSON.stringify(next)) await update($, detail, () => next)
+}
 
 async function refresh($: EngineInterface, force: boolean) {
   const before = await read($, snapshot)
@@ -26,6 +42,7 @@ async function refresh($: EngineInterface, force: boolean) {
   lastLoad = now
   const next = await load($)
   if (JSON.stringify(before) !== JSON.stringify(next)) await update($, snapshot, () => next)
+  await refreshDetail($)
 }
 
 async function tick($: EngineInterface, force = false) {
@@ -37,6 +54,47 @@ async function tick($: EngineInterface, force = false) {
     inFlight = null
   })
   return inFlight
+}
+
+// Moves the pane's focus ring onto a row; the state remembers it either way, for the pointer and
+// for the way back.
+async function focusRow($: EngineInterface, key: string | undefined) {
+  if (!key) return
+  await update($, nav, n => focused(n, key))
+  await $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+}
+
+async function setNav($: EngineInterface, change: (n: Nav) => Nav) {
+  const before = await read($, nav)
+  const after = change(before)
+  await update($, nav, () => after)
+  if (screen(before) !== screen(after)) {
+    await refreshDetail($)
+    await focusRow($, after.focus[screen(after)]) // back where the person was on that screen
+  }
+}
+
+async function move($: EngineInterface, delta: number) {
+  const n = await read($, nav)
+  const s = await read($, snapshot)
+  if (!s) return
+  await focusRow($, moved(n, rows(s, n, await read($, detail)), delta))
+}
+
+function actions($: EngineInterface): Act {
+  return {
+    open: (item: NavItem, from: string) => setNav($, n => opened(n, item, from)),
+    move: delta => move($, delta),
+    back: () => setNav($, back),
+    help: () => setNav($, n => ({ ...n, help: !n.help })),
+    filter: () => setNav($, n => ({ ...n, filtering: true, help: false })),
+    setFilter: (value, done) => setNav($, n => ({ ...n, filter: value.trim(), filtering: !done })),
+    expand: () => setNav($, n => ({ ...n, expanded: !n.expanded })),
+    copy: async (text: string, e: UiPressArgument) => {
+      const r = await $.ui.copy({ text, surface: e.surface })
+      await $.ui.toast(r.isCopied ? `Copied ${text}` : `Could not copy: ${r.reason}`)
+    },
+  }
 }
 
 export const register: Register = on => {
@@ -51,9 +109,35 @@ export const register: Register = on => {
   on('command.run', { command: 'agent-loop-panel' }, async $ => {
     forget() // the session may have moved into a project since it started
     await tick($, true)
-    const opened = await $.ui.open({ id: PANE, title: 'agent-loop', closeOnEscape: true })
+    const opened = await $.ui.open({ id: PANE, title: 'agent-loop', focus: true, closeOnEscape: true })
     if (!(await read($, snapshot))) return { text: 'No agent-loop run in this project yet. The pane updates when one starts.' }
-    return { text: opened.isPlaced ? 'agent-loop pane opened.' : 'agent-loop pane is waiting for a wider terminal.' }
+    return { text: opened.isPlaced ? 'agent-loop pane opened. ? lists the keys.' : 'agent-loop pane is waiting for a wider terminal.' }
+  })
+
+  // Escape undoes one layer (help, filter, screen) before it closes the pane; the arrows move
+  // between rows where there are rows. Other keys go on: the Buttons' hotkeys, Tab, scrolling.
+  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const n = await read($, nav)
+    if (e.key === 'escape') {
+      const after = escaped(n)
+      if (!after) return next(e)
+      await setNav($, () => after)
+      return {}
+    }
+    if ((e.key === 'down' || e.key === 'up') && kindOf(n) !== 'agent' && !n.filtering) {
+      await move($, e.key === 'down' ? 1 : -1)
+      return {}
+    }
+    return next(e)
+  })
+
+  // The ring moved onto a row (Tab, a click, a press): remember it for the pointer and the way back.
+  on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    if (e.element && (e.element.startsWith('t:') || e.element.startsWith('a:'))) {
+      const key = e.element
+      await update($, nav, n => (n.focus[screen(n)] === key ? n : focused(n, key)))
+    }
+    return next(e)
   })
 
   // The band above the prompt: compact, at the bottom in every layout.
@@ -70,6 +154,6 @@ export const register: Register = on => {
     const el = $.ui.resolve(e)
     const s = await read($, snapshot)
     if (!s) return <el.Text dimColor>No agent-loop run in this project yet.</el.Text>
-    return pane(el, s)
+    return pane(el, s, { nav: await read($, nav), detail: await read($, detail), cols: e.props.bodyColumns, act: actions($) })
   })
 }

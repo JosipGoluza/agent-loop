@@ -52,6 +52,15 @@ One engine and four skills. Released together with the reworked panel.
   Cursor streams are understood; an agent whose stream says nothing readable still shows its tool
   and time. The run header totals the tokens and cost the finished agents reported, each step of
   the strip shows its own, and a failed step says why (for example a handoff that failed twice).
+- **The panel works from the keyboard, and opens a ticket or an agent.** `/agent-loop-panel`
+  focuses the pane. `j`/`k` (or the arrows) move between tickets and their running agents, Enter
+  opens one, Esc or `h` goes back to the row it came from, `/` filters tickets by id or name, and
+  `?` lists the keys of the screen shown. A ticket shows its plan, every agent call (each opens),
+  each review round's findings by severity with refuted ones marked, each fix round, the change
+  against its base, its branch, worktree and commit (`b`, `w`, `c` copy them) and its handoff note.
+  An agent shows its tool, model, time, tokens, cost and exit code, a live feed of its tool calls
+  and messages, its answer and its prompt (`p` shows all of it). A narrow pane leaves out cost,
+  then tokens, then the context bar, then the model, before it cuts a name.
 
 ### Fixed
 

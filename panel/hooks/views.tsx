@@ -1,8 +1,11 @@
-import type { ElementTable } from 'claude-code'
+import type { ElementTable, UiPressArgument } from 'claude-code'
 
-import type { Liveness, RunningAgent, Snapshot, Step, TicketRow, Usage } from '../types'
+import type { AgentCall, Detail, FeedLine, Finding, Liveness, Nav, NavItem, RunningAgent, Snapshot, Step, TicketRow, Usage } from '../types'
 
-// The views: pure functions of the snapshot. No reads here.
+import { agentKey, keysFor, kindOf, PROMPT_LINES, screen, shown, ticketKey, top } from './nav'
+
+// The views: pure functions of the snapshot, the navigation state and the opened item's detail.
+// No reads here; presses call back into register.tsx through `Act`.
 
 // 48s, 3m05s, 14m, 1h02m
 export function short(ms: number): string {
@@ -80,8 +83,13 @@ export function detail(t: TicketRow, s: Snapshot): string {
 
 const glyph: Record<Step['state'], string> = { done: '✔', running: '●', waiting: '⏸', failed: '✖' }
 
+// What a narrow pane leaves out, in this order: cost, tokens, the context bar, the model. Names
+// truncate last. Widths are the pane body's columns.
+export const DROP = { cost: 110, tokens: 100, context: 90, model: 80 } as const
+const fits = (cols: number, what: keyof typeof DROP) => cols >= DROP[what]
+
 // The ticket's strip: each step with its duration, the current one counting up.
-export function strip(t: TicketRow, s: Snapshot): string {
+export function strip(t: TicketRow, s: Snapshot, cols = Infinity): string {
   return t.steps
     .map(step => {
       const end = step.endMs ?? s.nowMs
@@ -89,8 +97,8 @@ export function strip(t: TicketRow, s: Snapshot): string {
       const name = step.note ? `${step.name} for ${step.note}` : step.name
       const about = [
         step.state === 'failed' ? step.reason : step.result,
-        step.tokens ? `${tokens(step.tokens)} tok` : '',
-        step.costUsd !== undefined ? cost(step.costUsd) : '',
+        step.tokens && fits(cols, 'tokens') ? `${tokens(step.tokens)} tok` : '',
+        step.costUsd !== undefined && fits(cols, 'cost') ? cost(step.costUsd) : '',
       ].filter(Boolean)
       return `${glyph[step.state]} ${name}${marks} ${short(end - step.startMs)}${about.length ? ` (${about.join(' · ')})` : ''}`
     })
@@ -98,16 +106,20 @@ export function strip(t: TicketRow, s: Snapshot): string {
 }
 
 // One running agent under its ticket: label, tool and model, how long, what it does, its context.
-export function agentLine(a: RunningAgent, s: Snapshot): string {
-  const who = [a.tool, a.model].filter(Boolean).join(' ')
-  const ctx = a.contextPct !== undefined ? `ctx ${contextBar(a.contextPct)}` : a.contextTokens !== undefined ? `ctx ${tokens(a.contextTokens)}` : ''
+export function agentLine(a: RunningAgent, s: Snapshot, cols = Infinity): string {
+  const who = [a.tool, fits(cols, 'model') ? a.model : undefined].filter(Boolean).join(' ')
+  let ctx = ''
+  if (fits(cols, 'context')) {
+    ctx = a.contextPct !== undefined ? `ctx ${contextBar(a.contextPct)}` : a.contextTokens !== undefined ? `ctx ${tokens(a.contextTokens)}` : ''
+  }
   return [a.label, who, short(s.nowMs - a.startMs), a.action ?? '', ctx].filter(Boolean).join(' · ')
 }
 
-function ticketLine(el: ElementTable, t: TicketRow, s: Snapshot) {
+function ticketLine(el: ElementTable, t: TicketRow, s: Snapshot, mark = '') {
   const { Text } = el
   return (
     <Text wrap="truncate-end">
+      {mark && <Text color="suggestion">{mark}</Text>}
       <Text color={tone(t)}>{icon(t)} </Text>
       <Text bold>{t.ref}</Text>
       <Text> {t.name} </Text>
@@ -136,53 +148,99 @@ export function band(el: ElementTable, s: Snapshot, maxRows: number) {
   )
 }
 
-// The pane: header with the run's progress, a bar per phase, each ticket with its strip, the log.
-export function pane(el: ElementTable, s: Snapshot) {
-  const { Box, Text, Progress } = el
+// --- the pane: the run screen, a ticket, an agent; the key bar and the help overlay ---
+
+// What the views call back into: register.tsx keeps the navigation state and does the work.
+export type Act = {
+  open: (item: NavItem, from: string) => void | Promise<void>
+  move: (delta: number) => void | Promise<void>
+  back: () => void | Promise<void>
+  help: () => void | Promise<void>
+  filter: () => void | Promise<void>
+  setFilter: (value: string, done: boolean) => void | Promise<void>
+  expand: () => void | Promise<void>
+  copy: (text: string, e: UiPressArgument) => void | Promise<void>
+}
+
+export type PaneView = { nav: Nav; detail: Detail | null; cols: number; act: Act }
+
+const POINTER = '▸ ' // marks the focused row, beside the surface's own highlight
+const pointer = (nav: Nav, key: string) => (nav.focus[screen(nav)] === key ? POINTER : '  ')
+
+function header(el: ElementTable, s: Snapshot) {
+  const { Text } = el
+  return (
+    <Text wrap="truncate-end">
+      <Text bold>run {s.runId}</Text>
+      <Text color={livenessColor[s.liveness]}> · {livenessLabel(s)}</Text>
+      <Text dimColor> · {elapsed(s)}{spend(s.usage) ? ` · ${spend(s.usage)}` : ''}{s.tools ? ` · ${s.tools}` : ''}</Text>
+    </Text>
+  )
+}
+
+// Where the person is: run › ticket › agent.
+function trail(el: ElementTable, s: Snapshot, nav: Nav) {
+  const { Text } = el
+  const item = top(nav)
+  if (!item) return null
+  const t = s.tickets.find(x => x.id === item.id)
+  const parts = [`run ${s.runId}`, `${t?.ref ?? item.id} ${t?.name ?? ''}`.trim(), ...(item.kind === 'agent' ? [item.label] : [])]
+  return (
+    <Text dimColor wrap="truncate-end">
+      {parts.join(' › ')}
+    </Text>
+  )
+}
+
+function runScreen(el: ElementTable, s: Snapshot, v: PaneView) {
+  const { Box, Text, Progress, Button } = el
+  const { nav, act, cols } = v
+  const tickets = shown(s, nav)
   return (
     <Box flexDirection="column">
-      <Text wrap="truncate-end">
-        <Text bold>run {s.runId}</Text>
-        <Text color={livenessColor[s.liveness]}> · {livenessLabel(s)}</Text>
-        <Text dimColor> · {elapsed(s)}{spend(s.usage) ? ` · ${spend(s.usage)}` : ''}{s.tools ? ` · ${s.tools}` : ''}</Text>
-      </Text>
       <Progress label="Run" value={s.progress.done} max={s.progress.total || 1} valueText={`${s.progress.done}/${s.progress.total} steps`} />
       <Box flexDirection="row" marginTop={1}>
         <Box flexDirection="column" width={30} borderStyle="round" borderDimColor paddingX={1}>
           <Text bold>Phases</Text>
           {s.phases.map(p => {
             const isDone = p.total > 0 && p.done === p.total
-            return (
-              <Progress
-                label={p.name}
-                value={p.done}
-                max={p.total || 1}
-                valueText={`${p.done}/${p.total}`}
-                color={isDone ? 'success' : undefined}
-              />
-            )
+            return <Progress label={p.name} value={p.done} max={p.total || 1} valueText={`${p.done}/${p.total}`} color={isDone ? 'success' : undefined} />
           })}
         </Box>
         <Box flexDirection="column" flexGrow={1} borderStyle="round" borderDimColor paddingX={1}>
-          <Text bold>Tickets · {s.tickets.length}</Text>
-          {s.tickets.map(t => (
-            <Box flexDirection="column">
-              {ticketLine(el, t, s)}
-              {t.steps.length > 0 && (
-                <Text dimColor wrap="truncate-end">
-                  {'  '}
-                  {strip(t, s)}
-                </Text>
-              )}
-              {t.running.map((a, i) => (
-                <Text wrap="truncate-end">
-                  <Text dimColor>{i === t.running.length - 1 ? '    └ ' : '    ├ '}</Text>
-                  <Text color="suggestion">● </Text>
-                  <Text>{agentLine(a, s)}</Text>
-                </Text>
-              ))}
-            </Box>
-          ))}
+          <Text bold>
+            Tickets · {nav.filter ? `${tickets.length} of ${s.tickets.length} matching “${nav.filter}”` : s.tickets.length}
+          </Text>
+          {tickets.length === 0 && <Text dimColor>No ticket matches “{nav.filter}”. Esc clears the filter.</Text>}
+          {tickets.map(t => {
+            const key = ticketKey(t.id)
+            return (
+              <Box flexDirection="column">
+                <Button key={key} plain onPress={() => act.open({ kind: 'ticket', id: t.id }, key)}>
+                  {ticketLine(el, t, s, pointer(nav, key))}
+                </Button>
+                {t.steps.length > 0 && (
+                  <Text dimColor wrap="truncate-end">
+                    {'    '}
+                    {strip(t, s, cols)}
+                  </Text>
+                )}
+                {t.running.map((a, i) => {
+                  const akey = agentKey(t.id, a.label)
+                  return (
+                    <Button key={akey} plain onPress={() => act.open({ kind: 'agent', id: t.id, label: a.label }, akey)}>
+                      <Text wrap="truncate-end">
+                        <Text color="suggestion">{pointer(nav, akey)}</Text>
+                        <Text dimColor>{i === t.running.length - 1 ? '  └ ' : '  ├ '}</Text>
+                        <Text color="suggestion">● </Text>
+                        <Text>{agentLine(a, s, cols)}</Text>
+                      </Text>
+                    </Button>
+                  )
+                })}
+              </Box>
+            )
+          })}
         </Box>
       </Box>
       {s.log.map(line => (
@@ -190,6 +248,247 @@ export function pane(el: ElementTable, s: Snapshot) {
           {line}
         </Text>
       ))}
+    </Box>
+  )
+}
+
+const callGlyph: Record<AgentCall['state'], string> = { done: '✔', running: '●', failed: '✖' }
+const callTone: Record<AgentCall['state'], string> = { done: 'success', running: 'suggestion', failed: 'error' }
+const severityTone: Record<string, string> = { blocker: 'error', major: 'warning', minor: 'inactive' }
+
+function findingLine(el: ElementTable, f: Finding) {
+  const { Text } = el
+  const where = f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ''} ` : ''
+  const tag = f.refuted ? ' · refuted' : f.verified ? ' · confirmed' : ''
+  return (
+    <Text wrap="wrap" dimColor={f.refuted} strikethrough={f.refuted}>
+      <Text color={severityTone[f.severity] ?? 'inactive'}>  {f.severity}</Text>
+      <Text dimColor>{f.lens ? ` (${f.lens}${tag})` : tag}</Text>
+      <Text> {where}</Text>
+      <Text>{f.issue}</Text>
+    </Text>
+  )
+}
+
+function copyRow(el: ElementTable, label: string, value: string, hotkey: string, act: Act) {
+  const { Text, Button, Box } = el
+  if (!value) return null
+  return (
+    <Box flexDirection="row">
+      <Text wrap="truncate-end">
+        <Text dimColor>{label} </Text>
+        <Text>{value} </Text>
+      </Text>
+      <Button key={`copy-${label}`} label={`copy`} hotkey={hotkey} plain dimColor onPress={e => act.copy(value, e)} />
+    </Box>
+  )
+}
+
+// A ticket: its strip, plan, agents (each opens), review rounds and fixes, diff, where it lives,
+// and its handoff note.
+function ticketScreen(el: ElementTable, s: Snapshot, v: PaneView) {
+  const { Box, Text, Button, Markdown, Code } = el
+  const { nav, act, cols } = v
+  const item = top(nav) as NavItem
+  const t = s.tickets.find(x => x.id === item.id)
+  const d = v.detail?.kind === 'ticket' && v.detail.id === item.id ? v.detail : null
+  if (!t) return <Text dimColor>This ticket is not in run {s.runId}.</Text>
+  return (
+    <Box flexDirection="column">
+      {ticketLine(el, t, s)}
+      {t.steps.length > 0 && <Text dimColor wrap="wrap">{strip(t, s, cols)}</Text>}
+      {!d && <Text dimColor>Reading the ticket…</Text>}
+      {d && (
+        <Box flexDirection="column">
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Plan</Text>
+            {d.plan ? (
+              <Box flexDirection="column">
+                {d.plan.summary && <Text wrap="wrap">{d.plan.summary}</Text>}
+                {d.plan.files.length > 0 && <Text dimColor wrap="wrap">{d.plan.files.length} file{d.plan.files.length === 1 ? '' : 's'}: {d.plan.files.join(', ')}</Text>}
+              </Box>
+            ) : (
+              <Text dimColor>No plan yet.</Text>
+            )}
+          </Box>
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Agents · {d.agents.length}</Text>
+            {d.agents.map(a => {
+              const key = agentKey(d.id, a.label)
+              const took = short((a.endMs ?? s.nowMs) - a.startMs)
+              return (
+                <Button key={key} plain onPress={() => act.open({ kind: 'agent', id: d.id, label: a.label }, key)}>
+                  <Text wrap="truncate-end">
+                    <Text color="suggestion">{pointer(nav, key)}</Text>
+                    <Text color={callTone[a.state]}>{callGlyph[a.state]} </Text>
+                    <Text>{a.label}</Text>
+                    <Text dimColor> · {a.state === 'running' ? `running ${took}` : a.state === 'failed' ? 'failed' : took}</Text>
+                  </Text>
+                </Button>
+              )
+            })}
+          </Box>
+          {d.rounds.map(r => {
+            const live = r.findings.filter(f => !f.refuted)
+            const by = ['blocker', 'major', 'minor'].map(sev => [sev, live.filter(f => f.severity === sev).length] as const).filter(([, n]) => n)
+            const sorted = [...r.findings].sort((a, b) => Number(a.refuted) - Number(b.refuted) || ['blocker', 'major', 'minor'].indexOf(a.severity) - ['blocker', 'major', 'minor'].indexOf(b.severity))
+            return (
+              <Box flexDirection="column" marginTop={1}>
+                <Text bold>
+                  Review {r.round ? r.round + 1 : ''}
+                  <Text dimColor> · {by.length ? by.map(([sev, n]) => `${n} ${sev}`).join(', ') : 'no findings'}</Text>
+                </Text>
+                {sorted.map(f => findingLine(el, f))}
+                {r.fix && (
+                  <Text wrap="wrap">
+                    <Text color="suggestion">  → {r.fix.label.replace(/^fix/, 'fix ')}: </Text>
+                    <Text>{r.fix.summary}</Text>
+                  </Text>
+                )}
+              </Box>
+            )
+          })}
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Change{d.base ? <Text dimColor> · against {d.base}</Text> : ''}</Text>
+            {d.diffStat ? <Code source={d.diffStat} wrap="truncate-end" /> : <Text dimColor>No change yet.</Text>}
+            {copyRow(el, 'branch', d.branch, 'b', act)}
+            {copyRow(el, 'worktree', d.worktree, 'w', act)}
+            {copyRow(el, 'commit', d.commit, 'c', act)}
+          </Box>
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Handoff note</Text>
+            {d.handoff ? <Markdown key="handoff" text={d.handoff} /> : <Text dimColor>Not handed off yet.</Text>}
+          </Box>
+          {actions(el, item)}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
+const feedGlyph: Record<FeedLine['kind'], string> = { tool: '⚙', text: '›', result: '✔' }
+
+// One agent call: who, how long and what it cost; what it did (live); its answer; its prompt.
+function agentScreen(el: ElementTable, s: Snapshot, v: PaneView) {
+  const { Box, Text, Code } = el
+  const { nav } = v
+  const item = top(nav) as Extract<NavItem, { kind: 'agent' }>
+  const d = v.detail?.kind === 'agent' && v.detail.id === item.id && v.detail.label === item.label ? v.detail : null
+  if (!d) return <Text dimColor>Reading the agent…</Text>
+  const took = short((d.endMs ?? s.nowMs) - d.startMs)
+  const facts = [
+    [d.tool, d.model].filter(Boolean).join(' '),
+    d.state === 'running' ? `running ${took}` : d.state === 'failed' ? `failed after ${took}` : `done in ${d.usage?.durationMs ? short(d.usage.durationMs) : took}`,
+    d.usage?.tokens ? `${tokens(d.usage.tokens)} tok` : '',
+    d.usage?.costUsd !== undefined ? cost(d.usage.costUsd) : '',
+    d.usage?.exitCode !== undefined ? `exit ${d.usage.exitCode}` : '',
+  ].filter(Boolean)
+  const promptShown = nav.expanded ? d.prompt : d.prompt.split('\n').slice(0, PROMPT_LINES).join('\n')
+  const shownLines = Math.min(d.promptLines, nav.expanded ? d.prompt.split('\n').length : PROMPT_LINES)
+  return (
+    <Box flexDirection="column">
+      <Text wrap="truncate-end">
+        <Text color={callTone[d.state]}>{callGlyph[d.state]} </Text>
+        <Text bold>
+          {d.ref} {d.label}
+        </Text>
+        <Text dimColor> · {facts.join(' · ')}</Text>
+      </Text>
+      {d.reason && <Text color="error">failed: {d.reason}</Text>}
+      <Box flexDirection="column" marginTop={1}>
+        <Text bold>Activity{d.state === 'running' ? ' · live' : ''}</Text>
+        {d.feed.length === 0 && <Text dimColor>{d.tool ? 'Nothing streamed yet.' : 'This tool streams nothing the panel can read.'}</Text>}
+        {d.feed.map(line => (
+          <Text wrap="truncate-end" dimColor={line.kind === 'text'}>
+            <Text color={line.kind === 'result' ? 'success' : 'suggestion'}>{feedGlyph[line.kind]} </Text>
+            {line.text}
+          </Text>
+        ))}
+      </Box>
+      <Box flexDirection="column" marginTop={1}>
+        <Text bold>Answer</Text>
+        {d.answer ? <Code source={d.answer} language="json" wrap="wrap" /> : <Text dimColor>{d.state === 'running' ? 'Not answered yet.' : 'No answer.'}</Text>}
+      </Box>
+      <Box flexDirection="column" marginTop={1}>
+        <Text bold>
+          Prompt
+          <Text dimColor>
+            {' '}
+            · {shownLines < d.promptLines ? `first ${shownLines} of ${d.promptLines} lines · p shows all` : `${d.promptLines} lines`}
+          </Text>
+        </Text>
+        <Code source={promptShown} language="markdown" wrap="wrap" />
+      </Box>
+      {actions(el, item)}
+    </Box>
+  )
+}
+
+// Where PNL-7's actions go (stop, resume, mark ready, ...). None yet.
+function actions(_el: ElementTable, _item: NavItem) {
+  return null
+}
+
+// The keys that work here, as Buttons where they have a hotkey: what the help lists, too.
+function keyBar(el: ElementTable, v: PaneView) {
+  const { Box, Button, Text } = el
+  const keys = keysFor(v.nav, v.detail).filter(k => k.hotkey && !k.inline)
+  const run: Record<string, () => void | Promise<void>> = {
+    down: () => v.act.move(1),
+    up: () => v.act.move(-1),
+    back: () => v.act.back(),
+    filter: () => v.act.filter(),
+    help: () => v.act.help(),
+    expand: () => v.act.expand(),
+  }
+  return (
+    <Box flexDirection="row" gap={2} marginTop={1}>
+      {keys.map(k => (
+        <Button key={`key-${k.id}`} label={k.label} hotkey={k.hotkey} plain dimColor onPress={() => run[k.id]?.()} />
+      ))}
+      <Text dimColor>enter open</Text>
+    </Box>
+  )
+}
+
+function helpBox(el: ElementTable, v: PaneView) {
+  const { Box, Text } = el
+  const keys = keysFor(v.nav, v.detail)
+  return (
+    <Box flexDirection="column" borderStyle="round" paddingX={1} marginBottom={1}>
+      <Text bold>Keys · {kindOf(v.nav) === 'run' ? 'run' : kindOf(v.nav)}</Text>
+      {keys.map(k => (
+        <Text>
+          <Text color="suggestion">{k.keys.padEnd(10)}</Text>
+          <Text>{k.label}</Text>
+        </Text>
+      ))}
+    </Box>
+  )
+}
+
+export function pane(el: ElementTable, s: Snapshot, v: PaneView) {
+  const { Box, Text, Input } = el
+  const kind = kindOf(v.nav)
+  return (
+    <Box flexDirection="column">
+      {header(el, s)}
+      {trail(el, s, v.nav)}
+      {v.nav.help && helpBox(el, v)}
+      {kind === 'run' && v.nav.filtering && (
+        <Input
+          key="filter"
+          label="Filter"
+          placeholder="ticket id or name"
+          value={v.nav.filter}
+          autoFocus
+          onInput={value => v.act.setFilter(value, false)}
+          onSubmit={value => v.act.setFilter(value, true)}
+        />
+      )}
+      {kind === 'run' && !v.nav.filtering && v.nav.filter && <Text dimColor>filter: {v.nav.filter} · esc clears</Text>}
+      {kind === 'run' ? runScreen(el, s, v) : kind === 'ticket' ? ticketScreen(el, s, v) : agentScreen(el, s, v)}
+      {keyBar(el, v)}
     </Box>
   )
 }

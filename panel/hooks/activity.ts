@@ -1,3 +1,5 @@
+import type { FeedLine } from '../types'
+
 // The activity parser: what a running agent is doing, from the tail of its streamed log.
 //
 // The runner writes <ticket>.<label>.log as `$ <command>`, `--- stdout`, one JSON event per line
@@ -117,6 +119,84 @@ export function parse(tool: string | undefined, evs: Event[]): Activity {
     return parser(evs)
   } catch {
     return {}
+  }
+}
+
+// --- the feed: an agent's stream as lines to read, for its detail view ---
+
+const FEED_TEXT_MAX = 160
+
+const said = (text: unknown): FeedLine | null => {
+  if (typeof text !== 'string' || !text.trim()) return null
+  const line = text.replace(/\s+/g, ' ').trim()
+  return { kind: 'text', text: line.length > FEED_TEXT_MAX ? `${line.slice(0, FEED_TEXT_MAX - 1)}…` : line }
+}
+
+function claudeFeed(events: Event[]): FeedLine[] {
+  const out: FeedLine[] = []
+  for (const e of events) {
+    if (e.type === 'result') out.push({ kind: 'result', text: e.is_error ? `failed: ${e.subtype ?? 'error'}` : 'answered' })
+    if (e.type !== 'assistant' || !Array.isArray(e.message?.content)) continue
+    for (const part of e.message.content) {
+      if (part?.type === 'text') {
+        const line = said(part.text)
+        if (line) out.push(line)
+      } else if (part?.type === 'tool_use' && typeof part.name === 'string') {
+        out.push(part.name === 'StructuredOutput' ? { kind: 'result', text: 'answering' } : { kind: 'tool', text: call(part.name, part.input) })
+      }
+    }
+  }
+  return out
+}
+
+function codexFeed(events: Event[]): FeedLine[] {
+  const out: FeedLine[] = []
+  for (const e of events) {
+    const item = e.item
+    if (e.type === 'turn.failed') out.push({ kind: 'result', text: `failed: ${e.error?.message ?? 'error'}` })
+    if (e.type !== 'item.completed' || !item) continue
+    if (item.type === 'command_execution' && typeof item.command === 'string') out.push({ kind: 'tool', text: call('$', { command: item.command }) })
+    else if (item.type === 'file_change' && Array.isArray(item.changes)) out.push({ kind: 'tool', text: call('Edit', { path: item.changes.map((c: Event) => c?.path).filter(Boolean).join(', ') }) })
+    else if (item.type === 'mcp_tool_call' && typeof item.tool === 'string') out.push({ kind: 'tool', text: call(item.tool, item.arguments) })
+    else if (item.type === 'web_search') out.push({ kind: 'tool', text: call('Search', { query: item.query }) })
+    else if (item.type === 'agent_message') {
+      const line = said(item.text)
+      if (line) out.push(line)
+    }
+  }
+  return out
+}
+
+function cursorFeed(events: Event[]): FeedLine[] {
+  const out: FeedLine[] = []
+  for (const e of events) {
+    if (e.type === 'result') out.push({ kind: 'result', text: e.is_error ? 'failed' : 'answered' })
+    if (e.type === 'assistant' && Array.isArray(e.message?.content)) {
+      for (const part of e.message.content) {
+        const line = part?.type === 'text' ? said(part.text) : null
+        if (line) out.push(line)
+      }
+    }
+    if (e.type === 'tool_call' && e.subtype === 'started' && e.tool_call && typeof e.tool_call === 'object') {
+      const [kind] = Object.keys(e.tool_call)
+      if (!kind) continue
+      const name = kind.replace(/ToolCall$/, '')
+      out.push({ kind: 'tool', text: call(name === 'shell' ? '$' : name.charAt(0).toUpperCase() + name.slice(1), e.tool_call[kind]?.args) })
+    }
+  }
+  return out
+}
+
+const FEEDS: Record<string, (events: Event[]) => FeedLine[]> = { claude: claudeFeed, codex: codexFeed, cursor: cursorFeed }
+
+// What the agent did and said, oldest first; an unknown format gives nothing, never an error.
+export function feed(tool: string | undefined, evs: Event[]): FeedLine[] {
+  const of = tool ? FEEDS[tool] : undefined
+  if (!of) return []
+  try {
+    return of(evs)
+  } catch {
+    return []
   }
 }
 
