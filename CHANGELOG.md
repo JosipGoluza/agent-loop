@@ -3,7 +3,7 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org/); before 1.0, a
 minor version can change configuration keys, and its entry says how to update.
 
-## Unreleased (0.11.0)
+## 0.11.0 (2026-12-07)
 
 One engine and four skills. Released together with the reworked panel.
 
