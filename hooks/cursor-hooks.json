@@ -3,7 +3,7 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/scripts/agentloop.py\" brief --hook"
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/scripts/supersprint.py\" brief --hook"
       }
     ]
   }

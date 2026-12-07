@@ -11,8 +11,8 @@ The loop leaves each ready ticket staged, or committed locally on its branch whe
 `commitAtHandoff` is on. Nothing is pushed. This skill builds the pull request stacks locally,
 then shows the user the exact push and PR commands and asks one time.
 
-The CLI is `scripts/agentloop.py` in this plugin, two directories above this file:
-`AL="python3 <plugin root>/scripts/agentloop.py"`.
+The CLI is `scripts/supersprint.py` in this plugin, two directories above this file:
+`AL="python3 <plugin root>/scripts/supersprint.py"`.
 
 `pr.stack` in the configuration sets the shape:
 
@@ -34,7 +34,7 @@ uses git, and `warnings` says so ("its handoff says base `main`, but its branch 
 Report that line. `stack build` then corrects the note. Do not ask the user to edit the note.
 
 If `squash` in its output lists tickets, warn the user before anything changes, for each one:
-"<ref> has <commits> commits in its worktree. To go into the PR stack, agent-loop squashes them
+"<ref> has <commits> commits in its worktree. To go into the PR stack, supersprint squashes them
 into one commit named after the handoff commit message (the other commit subjects go in its
 body)." Ask once whether to continue. If yes, add `--squash` below. If no, leave those tickets out
 of the ids.

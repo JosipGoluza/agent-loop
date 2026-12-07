@@ -15,7 +15,7 @@ MANIFESTS = {tool: json.loads((ROOT / f".{tool}-plugin" / "plugin.json").read_te
 
 class PackagingTest(unittest.TestCase):
     def test_one_name_and_version(self):
-        self.assertEqual({m["name"] for m in MANIFESTS.values()}, {"agent-loop"})
+        self.assertEqual({m["name"] for m in MANIFESTS.values()}, {"supersprint"})
         self.assertEqual(len({m["version"] for m in MANIFESTS.values()}), 1, {t: m["version"] for t, m in MANIFESTS.items()})
 
     def test_paths_exist(self):
@@ -28,7 +28,7 @@ class PackagingTest(unittest.TestCase):
     def test_hooks_call_the_cli(self):
         for name, var in (("hooks.json", "${CLAUDE_PLUGIN_ROOT}"), ("cursor-hooks.json", "${CURSOR_PLUGIN_ROOT}")):
             text = (ROOT / "hooks" / name).read_text()
-            self.assertIn(f"{var}/scripts/agentloop.py", text)
+            self.assertIn(f"{var}/scripts/supersprint.py", text)
             self.assertIn("brief --hook", text)
 
     def test_marketplaces_point_here(self):

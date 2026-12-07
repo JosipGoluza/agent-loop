@@ -188,7 +188,7 @@ export type Announced = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'agent-loop': {
+    supersprint: {
       snapshot: Shaped<Snapshot | null> // the run the pane shows: the newest, or a past run opened from Runs
       newest: Shaped<Snapshot | null> // the newest run: the band, the notifications and the pane opening on a start
       announced: Shaped<Announced | null>

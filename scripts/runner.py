@@ -5,7 +5,7 @@ one is ready, on top of its commit.
 
 Each agent call goes through an adapter (`adapters.run_agent` by default), which runs Claude
 Code, Codex or Cursor headless in the ticket's worktree and returns the stage's JSON. Every
-finished call is saved under `<agent-loop dir>/runs/<run id>/`, so a resumed run skips it.
+finished call is saved under `<supersprint dir>/runs/<run id>/`, so a resumed run skips it.
 Agents never write outside their worktree: the runner writes the plan and handoff files.
 """
 
@@ -37,7 +37,7 @@ STAGES = ("plan", "implement", "review", "fix", "handoff")
 MODES = {"plan": "read", "implement": "write", "review": "check", "fix": "write", "handoff": "read"}
 
 Adapter = Callable[..., dict]
-Stacker = Callable[[str, str, list], dict]  # agentloop.stack_ticket for one run: (ticket, onto, needs)
+Stacker = Callable[[str, str, list], dict]  # supersprint.stack_ticket for one run: (ticket, onto, needs)
 RESOLVE_ROUNDS = 6
 HEARTBEAT_SECONDS = 5   # how often a live run refreshes heartbeat.json
 STALE_BEATS = 3         # a heartbeat older than this many intervals is stale
@@ -335,7 +335,7 @@ class Heartbeat:
     def __init__(self, run_dir: Path, interval: float):
         self.path, self.interval = Path(run_dir) / self.FILE, interval
         self.stop = threading.Event()
-        self.thread = threading.Thread(target=self._beat, name="agent-loop-heartbeat", daemon=True)
+        self.thread = threading.Thread(target=self._beat, name="supersprint-heartbeat", daemon=True)
 
     def write(self) -> None:
         tmp = self.path.with_name(self.FILE + ".tmp")
@@ -400,7 +400,7 @@ class StopWatch:
     def __init__(self, loop: "Loop"):
         self.loop = loop
         self.done = threading.Event()
-        self.thread = threading.Thread(target=self._run, name="agent-loop-stop", daemon=True)
+        self.thread = threading.Thread(target=self._run, name="supersprint-stop", daemon=True)
 
     def _run(self) -> None:
         while not self.done.is_set():
@@ -865,7 +865,7 @@ class Loop:
         retried = (self.run.dir / f"{t['id']}.handoff2.json").is_file()  # a resume reuses the retry's answer
         h = (None if retried else self.call(t, "handoff", "handoff", prompt, "handoff")) or self.call(t, "handoff2", "handoff", prompt, "handoff")
         if not h and res["status"] == "ready":
-            res.update(status="needs-human", why=f"the handoff step failed twice; `agentloop.py run --resume {self.run.id}` "
+            res.update(status="needs-human", why=f"the handoff step failed twice; `supersprint.py run --resume {self.run.id}` "
                                                  "tries only the handoff again")
         if res["status"] == "ready" and self.commits:
             res["commit"], error = commit_ticket(t["worktree"], ((h or {}).get("commitMessage") or "").strip() or t["name"], t["base"])
@@ -1177,7 +1177,7 @@ def run_state(state: dict) -> str:
         return "finished " + state["finished"]
     live = state.get("liveness")
     if live == "stopped":
-        return f"stopped; resume with `agentloop.py run --resume {state.get('id')} --detach`"
+        return f"stopped; resume with `supersprint.py run --resume {state.get('id')} --detach`"
     if live == "quiet":
         return f"quiet: no change for {state['quietMinutes']} min" if state.get("quietMinutes") else "quiet"
     return "running"

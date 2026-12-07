@@ -1,11 +1,11 @@
 {
-  "name": "agent-loop",
+  "name": "supersprint",
   "interface": {
-    "displayName": "agent-loop"
+    "displayName": "supersprint"
   },
   "plugins": [
     {
-      "name": "agent-loop",
+      "name": "supersprint",
       "source": {
         "source": "local",
         "path": "./"

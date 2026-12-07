@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.stdin = io.StringIO("")
-import agentloop as al  # noqa: E402
+import supersprint as al  # noqa: E402
 import runner  # noqa: E402
 
 
@@ -39,7 +39,7 @@ class Repo(unittest.TestCase):
         git("clone", "-q", str(origin), str(self.clone))
         for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
             git("-C", str(self.clone), "config", key, value)  # worktrees share it; the user's global signing stays out
-        self.state = self.clone / ".git" / "agent-loop"
+        self.state = self.clone / ".git" / "supersprint"
         self.state.mkdir()
         cfg = al.merged(al.DEFAULT_CONFIG, {"repo": "", "commitAtHandoff": commits,
                                             "tracker": {"type": "file", "columns": {"ready": "Todo"}, "show": ["Todo"], "done": ["Done"]}})
@@ -62,7 +62,7 @@ class Repo(unittest.TestCase):
         return out.getvalue()
 
     def start(self, *ids, plan_only=False):
-        """Prepare a run of `ids` (default: every ready ticket), as `agentloop.py run` does before its loop."""
+        """Prepare a run of `ids` (default: every ready ticket), as `supersprint.py run` does before its loop."""
         with redirect_stdout(io.StringIO()):
             self.run = al.new_run(al.require_project(), list(ids), plan_only=plan_only)
         self.run_id, self.run_dir = self.run.id, self.run.dir

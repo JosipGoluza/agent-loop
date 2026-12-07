@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in agent-loop does not work as the README says.
+description: Something in supersprint does not work as the README says.
 labels: [bug]
 body:
   - type: markdown
@@ -10,9 +10,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: agent-loop version
+      label: supersprint version
       description: The `version` in `.claude-plugin/plugin.json`, or the release you installed.
-      placeholder: 0.11.0
+      placeholder: 0.12.0
     validations:
       required: true
   - type: input

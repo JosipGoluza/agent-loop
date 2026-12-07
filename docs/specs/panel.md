@@ -1,11 +1,11 @@
-# Spec: the agent-loop panel as the control room of the software factory
+# Spec: the supersprint panel as the control room of the software factory
 
 Status: ready for implementation, one slice at a time (see **Slices** at the end).
 Builds on the one-engine refactor (every sprint runs on the Python runner).
 
 ## Problem Statement
 
-Since the refactor, every sprint runs on the Python runner. The only live view of a run is the agent-loop
+Since the refactor, every sprint runs on the Python runner. The only live view of a run is the supersprint
 panel, and today it is not good enough to replace Claude Code's native Workflow view, which the user
 preferred:
 
@@ -222,7 +222,7 @@ usage per finished agent, a liveness signal, and a stop command.
 ### Overall shape
 
 - The panel stays a read-mostly view over the run folder: the runner remains the only writer of run
-  state. The panel acts only by running the agent-loop CLI (stop, resume, build, mark, run) or by
+  state. The panel acts only by running the supersprint CLI (stop, resume, build, mark, run) or by
   sending a prompt to Claude (ship). It never edits run files.
 - The panel is split into deep modules behind small interfaces, so that each is tested alone:
   - **Run reader**: given a state folder and a run id (or "newest"), returns a complete run snapshot

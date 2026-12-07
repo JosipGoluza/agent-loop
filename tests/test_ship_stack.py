@@ -1,4 +1,4 @@
-"""The ship skill's PR stacks: `agentloop.py stack plan|build` on real git repos, with a fake agent.
+"""The ship skill's PR stacks: `supersprint.py stack plan|build` on real git repos, with a fake agent.
 
     python3 -m unittest discover -s tests
 """
@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_stacking import Repo, git  # noqa: E402  (Repo has no tests: importing it does not run test_stacking twice)
 
-import agentloop as al  # noqa: E402
+import supersprint as al  # noqa: E402
 import stacking  # noqa: E402
 
 
@@ -312,7 +312,7 @@ class ShipStackTest(unittest.TestCase):
     def verify(self, out):
         """`stack verify` on the build's file: (exit code, output)."""
         import subprocess
-        r = subprocess.run([sys.executable, str(Path(stacking.__file__).with_name("agentloop.py")), "stack", "verify",
+        r = subprocess.run([sys.executable, str(Path(stacking.__file__).with_name("supersprint.py")), "stack", "verify",
                             out["built"]], capture_output=True, text=True)
         return r.returncode, r.stdout.strip()
 

@@ -10,9 +10,9 @@ Raw material goes into the knowledge folder, never into the brief: the brief lis
 item, the planner picks the items a ticket needs, and agents read only those. What the material
 *decides* goes where the project already keeps its truth, after the user agrees.
 
-The CLI is `scripts/agentloop.py` in this plugin, two directories above this SKILL.md:
-`AL="python3 <plugin root>/scripts/agentloop.py"`. The material is client-confidential: it stays
-in the project's agent-loop folder, which is never committed. Never paste it into tickets, PRs,
+The CLI is `scripts/supersprint.py` in this plugin, two directories above this SKILL.md:
+`AL="python3 <plugin root>/scripts/supersprint.py"`. The material is client-confidential: it stays
+in the project's supersprint folder, which is never committed. Never paste it into tickets, PRs,
 commits, code comments or anything published.
 
 ## 1. Ingest
@@ -53,7 +53,7 @@ already records such things, and drop what is already there:
   for those files.
 - **Tickets** for new or changed work: propose new tickets or edits to existing ones (the
   team's ticket conventions apply; for Trello boards, the trello-tickets skill if installed).
-- **`<agent-loop dir>/requirements.md`** only for a project that keeps one (it exists and is not
+- **`<supersprint dir>/requirements.md`** only for a project that keeps one (it exists and is not
   the template): outcomes and constraints with no other home.
 
 Show each proposal with its source in brackets (`[kickoff meeting, 2026-01-15]`), quote the client's

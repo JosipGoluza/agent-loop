@@ -4,11 +4,11 @@ import { EMPTY, escaped, opened } from './nav'
 import { phaseMark } from './views'
 
 const PANE = {
-  plugin: 'agent-loop',
+  plugin: 'supersprint',
   component: 'Pane',
-  requestId: 'agent-loop',
+  requestId: 'supersprint',
   props: {
-    title: 'agent-loop',
+    title: 'supersprint',
     isFocused: false,
     bodyColumns: 160,
     placement: 'dock',
@@ -18,13 +18,19 @@ const PANE = {
 } as const
 
 const BAND = (maxRows: number) => ({
-  plugin: 'agent-loop',
+  plugin: 'supersprint',
   component: 'AbovePrompt',
   props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows, bodyColumns: 160, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
 }) as const
 
-const STATE = '/repo/.git/agent-loop'
-const RUN = `${STATE}/runs/20261027-113232`
+// The state folder the fake project has; a test can move it, as an agent-loop project set up before 0.12.0.
+let STATE = ''
+let RUN = ''
+function stateAt(dir: string) {
+  STATE = dir
+  RUN = `${dir}/runs/20261027-113232`
+}
+stateAt('/repo/.git/supersprint')
 const at = (hms: string) => Date.parse(`2026-10-27T${hms}`)
 const START = at('11:40:00')
 
@@ -43,7 +49,7 @@ type Fixture = {
   stat: string // what git diff --stat prints for a worktree
   hasRun: boolean // the run folder exists yet
   planOnly: boolean
-  cli: Record<string, { stdout: string; exitCode?: number; stderr?: string }> // agentloop.py args -> answer
+  cli: Record<string, { stdout: string; exitCode?: number; stderr?: string }> // supersprint.py args -> answer
   history: { id: string; started: string; finished: string | null; mtimeMs: number; files: { name: string; mtimeMs: number; body?: string }[] }[]
 }
 
@@ -110,7 +116,7 @@ let reads: { name: string; offset?: number; length?: number }[] = [] // what the
 let copied: string[] = [] // what the panel put on the clipboard
 let diffs: string[] = [] // what each git diff --stat compared against
 let opens = 0 // how often the panel opened its pane
-let cli: string[][] = [] // agentloop.py argv the panel ran
+let cli: string[][] = [] // supersprint.py argv the panel ran
 let notes: string[] = [] // notifications it raised
 let prompts: string[] = [] // prompts it handed to Claude
 
@@ -121,7 +127,7 @@ function project(on: any) {
   on('process.run', (_: unknown, e: any) => {
     const argv: string[] = e.argv
     if (argv[0] === 'kill') return { value: { exitCode: fx.pidAlive ? 0 : 1, stdout: '', stderr: '' } }
-    const script = argv.findIndex((a: string) => String(a).endsWith('agentloop.py'))
+    const script = argv.findIndex((a: string) => String(a).endsWith('supersprint.py'))
     if (script >= 0) {
       const args = argv.slice(script + 1)
       cli.push(args)
@@ -141,7 +147,7 @@ function project(on: any) {
     if (argv.includes('ls-files')) return { value: { exitCode: 0, stdout: 'app/new.py\n', stderr: '' } }
     return { value: { exitCode: 0, stdout: '/repo/.git\n', stderr: '' } }
   })
-  on('command.register', () => ({ value: { command: 'agent-loop-panel' } }))
+  on('command.register', () => ({ value: { command: 'supersprint-panel' } }))
   on('ui.open', () => {
     opens++
     return { value: { isPlaced: true } }
@@ -202,6 +208,7 @@ function project(on: any) {
 
 async function start($: any, on: any, change?: (f: Fixture) => void) {
   fx = fixture()
+  stateAt('/repo/.git/supersprint')
   reads = []
   copied = []
   diffs = []
@@ -299,7 +306,7 @@ test('a long agent call with a live heartbeat is never stopped', async ($, on) =
     f.files['824.review-spec.log'] = f.now - 3000 // but the reviewer's log still moves
   })
   const band = await $.ui.mount({ ...BAND(8), surface: 'terminal' })
-  const header = await text(band, /agent-loop/)
+  const header = await text(band, /supersprint/)
   expect(header).toMatch(/ running ·/)
   expect(header).not.toMatch(/stopped|quiet/)
   await band.unmount()
@@ -310,7 +317,7 @@ test('a live run with nothing written for 10 minutes is quiet, not stopped', asy
     f.now = at('12:00:00')
   })
   const band = await $.ui.mount({ ...BAND(8), surface: 'terminal' })
-  expect(await text(band, /agent-loop/)).toMatch(/quiet for 20m \(agents may still be working\)/)
+  expect(await text(band, /supersprint/)).toMatch(/quiet for 20m \(agents may still be working\)/)
   await band.unmount()
 })
 
@@ -320,7 +327,7 @@ test('a stale heartbeat and a dead runner read as stopped, with the resume comma
     f.pidAlive = false
   })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await text(ui, /run 20261027-113232/)).toMatch(/stopped · resume: agentloop.py run --resume 20261027-113232 --detach/)
+  expect(await text(ui, /run 20261027-113232/)).toMatch(/stopped · resume: supersprint.py run --resume 20261027-113232 --detach/)
   expect(await text(ui, /#824 Show runs/)).toMatch(/stopped at review-spec/) // no agent counts up in a dead run
   await ui.unmount()
 })
@@ -402,20 +409,27 @@ test('without a run the pane says so', async ($, on) => {
   on('fs.exists', () => ({ value: false }))
   on('clock.now', () => ({ value: START }))
   on('clock.every', () => ({ value: undefined }))
-  on('command.register', () => ({ value: { command: 'agent-loop-panel' } }))
+  on('command.register', () => ({ value: { command: 'supersprint-panel' } }))
   on('ui.status', () => ({ value: undefined }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: true })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('No agent-loop run in this project yet.')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('No supersprint run in this project yet.')
   await ui.unmount()
+})
+
+test('a project set up as agent-loop shows its run from the old state folder', async ($, on) => {
+  await start($, on, () => stateAt('/repo/.git/agent-loop'))
+  const band = await $.ui.mount({ ...BAND(8), surface: 'terminal' })
+  expect(await text(band, /supersprint/)).toMatch(/running · 7m28s/)
+  await band.unmount()
 })
 
 test('the band above the prompt shows the run, one line per ticket', async ($, on) => {
   await start($, on)
   const band = await $.ui.mount({ ...BAND(8), surface: 'terminal' })
-  expect(await text(band, /agent-loop/)).toMatch(/running · 7m28s · Plan 3\/4  Build 2\/2  Review 1\/2  Handoff 1\/2/)
+  expect(await text(band, /supersprint/)).toMatch(/running · 7m28s · Plan 3\/4  Build 2\/2  Review 1\/2  Handoff 1\/2/)
   expect(await text(band, /#824/)).toMatch(/review-correctness 2s, review-spec 2s · 3 files \+120 −4, 1 new · 1 fix round · high risk/)
   expect(await text(band, /#825/)).toMatch(/✔ #825 Filter runs · ready$/) // a finished ticket: no diff
   await band.unmount()
@@ -435,7 +449,7 @@ test('without a run the band makes way', async ($, on) => {
   on('fs.exists', () => ({ value: false }))
   on('clock.every', () => ({ value: undefined }))
   on('clock.now', () => ({ value: START }))
-  on('command.register', () => ({ value: { command: 'agent-loop-panel' } }))
+  on('command.register', () => ({ value: { command: 'supersprint-panel' } }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('ui.render', ($: any, e: any) => {
     const { Text } = $.ui.resolve(e)
@@ -527,7 +541,7 @@ test('a handoff that failed twice shows why, and the ticket points at resume', a
       ...(f.tickets['824'] as object),
       stage: 'done',
       status: 'needs-human',
-      why: 'the handoff step failed twice; `agentloop.py run --resume 20261027-113232` tries only the handoff again',
+      why: 'the handoff step failed twice; `supersprint.py run --resume 20261027-113232` tries only the handoff again',
     }
     Object.assign(f.files, {
       '824.review-spec.json': at('11:39:59'),
@@ -538,7 +552,7 @@ test('a handoff that failed twice shows why, and the ticket points at resume', a
     f.log.push('2026-10-27T11:40:00 #824 handoff failed: claude exited 1: overloaded', '2026-10-27T11:40:00 #824 handoff2 failed: claude exited 1: overloaded')
   })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await text(ui, /✖ #824/)).toMatch(/failed twice; `agentloop.py run --resume 20261027-113232` tries only the handoff again/)
+  expect(await text(ui, /✖ #824/)).toMatch(/failed twice; `supersprint.py run --resume 20261027-113232` tries only the handoff again/)
   expect(await text(ui, /✖ handoff/)).toMatch(/✖ handoff 0s \(claude exited 1: overloaded\)/)
   await ui.unmount()
 })
@@ -1035,18 +1049,18 @@ test('one row of band is a single line, and it warns when a ticket needs you', a
     f.tickets['826'] = { ref: '#826', name: 'Export runs', stage: 'done', status: 'needs-human', why: 'overlaps #824 on runs.ts' }
   })
   const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
-  const line = await text(band, /agent-loop/)
+  const line = await text(band, /supersprint/)
   expect(line).toMatch(/▓▓▓░░ 10\/16 · #824 review-correctness · 1 needs you · 7m28s/)
   expect(line).not.toMatch(/#825/)
-  expect((await band.find({ type: 'Text', text: /agent-loop/ }))?.props.color).toBe('warning')
+  expect((await band.find({ type: 'Text', text: /supersprint/ }))?.props.color).toBe('warning')
   await band.unmount()
 })
 
 test('one row of band for a plain running run is in the running colour', async ($, on) => {
   await start($, on)
   const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
-  expect(await text(band, /agent-loop/)).not.toMatch(/needs you|quiet|stopped|finished/)
-  expect((await band.find({ type: 'Text', text: /agent-loop/ }))?.props.color).toBe('suggestion')
+  expect(await text(band, /supersprint/)).not.toMatch(/needs you|quiet|stopped|finished/)
+  expect((await band.find({ type: 'Text', text: /supersprint/ }))?.props.color).toBe('suggestion')
   await band.unmount()
 })
 
@@ -1098,7 +1112,7 @@ test('the time left is the longest open ticket, from the median stage durations'
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await text(ui, /run 20261027-113232/)).toMatch(/~6m30s left/)
   const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
-  expect(await text(band, /agent-loop/)).toMatch(/~6m30s left/)
+  expect(await text(band, /supersprint/)).toMatch(/~6m30s left/)
   await ui.unmount()
   await band.unmount()
 })
@@ -1118,7 +1132,7 @@ test('a finished run older than half an hour leaves the band', async ($, on) => 
 })
 
 const NEEDS_826 = { ref: '#826', name: 'Export runs', stage: 'done', status: 'needs-human', why: 'overlaps #824 on runs.ts' }
-const bandLine = async (band: any) => (await band.find({ type: 'Text', text: /agent-loop/ })) as { text: string; props: Record<string, unknown> } | undefined
+const bandLine = async (band: any) => (await band.find({ type: 'Text', text: /supersprint/ })) as { text: string; props: Record<string, unknown> } | undefined
 
 test('one row of band for a finished run says finished and what it came to, with no empty field', async ($, on) => {
   await start($, on, f => {
@@ -1128,7 +1142,7 @@ test('one row of band for a finished run says finished and what it came to, with
   })
   const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
   const line = await bandLine(band)
-  expect(line?.text).toMatch(/^agent-loop ▓+░* \d+\/\d+ · finished · 1 ready · 1 needs you · 2 deferred · 7m27s$/)
+  expect(line?.text).toMatch(/^supersprint ▓+░* \d+\/\d+ · finished · 1 ready · 1 needs you · 2 deferred · 7m27s$/)
   expect(line?.text).not.toMatch(/·\s+·/)
   expect(line?.props.color).toBe('warning') // a ticket needs the person
   await band.unmount()
@@ -1154,7 +1168,7 @@ test('one row of band names a stopped run and how to resume it, in the error col
   })
   const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
   const line = await bandLine(band)
-  expect(line?.text).toMatch(/ · stopped · 1 needs you · [0-9hms]+ · resume: agentloop\.py run --resume 20261027-113232 --detach$/) // needs-you before the long hint, which is cut first
+  expect(line?.text).toMatch(/ · stopped · 1 needs you · [0-9hms]+ · resume: supersprint\.py run --resume 20261027-113232 --detach$/) // needs-you before the long hint, which is cut first
   expect(line?.text).not.toMatch(/left/) // a stopped run is not moving: no time left
   expect(line?.props.color).toBe('error')
   await band.unmount()
@@ -1187,7 +1201,7 @@ test('a narrow one-line band puts the state and needs-you first, so the time lef
   })
   const band = await $.ui.mount({ ...BAND(1), surface: 'terminal' })
   const line = await bandLine(band)
-  expect(line?.text).toMatch(/^agent-loop ▓+░* \d+\/\d+ · quiet for 20m · 1 needs you · 27m28s · ~\S+ left$/)
+  expect(line?.text).toMatch(/^supersprint ▓+░* \d+\/\d+ · quiet for 20m · 1 needs you · 27m28s · ~\S+ left$/)
   expect(line?.props.wrap).toBe('truncate-end')
   await band.unmount()
 })

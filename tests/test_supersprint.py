@@ -1,4 +1,4 @@
-"""Tests for agentloop.py against fake trackers, a fake gh and real git repositories.
+"""Tests for supersprint.py against fake trackers, a fake gh and real git repositories.
 
     python3 -m unittest discover -s tests
 """
@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.stdin = io.StringIO("")  # hooks read stdin; never block on the runner's
-import agentloop as al  # noqa: E402
+import supersprint as al  # noqa: E402
 
 LISTS = [{"id": "L1", "name": "Sprint Backlog"}, {"id": "L2", "name": "In Progress"},
          {"id": "L3", "name": "Code Review"}, {"id": "L9", "name": "Done"}]
@@ -136,10 +136,10 @@ class TrelloBareLayoutTest(Base):
                   "exclusive": ["alembic/versions/"], "mainWorktree": "main",
                   "trello": {"board": "B", "lists": {"ready": "Sprint Backlog", "doing": "In Progress", "review": "Code Review"},
                              "show": ["Sprint Backlog", "In Progress", "Code Review"], "done": ["Done"]}}
-        (self.root / ".agent-loop").mkdir()
-        (self.root / ".agent-loop" / "config.json").write_text(json.dumps(legacy))
+        (self.root / ".supersprint").mkdir()
+        (self.root / ".supersprint" / "config.json").write_text(json.dumps(legacy))
         with redirect_stdout(io.StringIO()):
-            al.scaffold(self.root / ".agent-loop")
+            al.scaffold(self.root / ".supersprint")
         os.chdir(self.root / "main")
         os.environ.update(TRELLO_KEY="k", TRELLO_TOKEN="t")
 
@@ -171,14 +171,14 @@ class TrelloBareLayoutTest(Base):
         self.assertIn("Dead blocker references: #123", text)
         self.assertIn("feat/906-already-started", text)
         self.assertIn("(not filled in yet", text)
-        self.assertTrue((self.root / ".agent-loop" / "brief.md").is_file())
+        self.assertTrue((self.root / ".supersprint" / "brief.md").is_file())
 
     def test_hook_output_and_silence_outside_project(self):
         out = json.loads(self.run_cli("brief", "--hook"))
         context = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Project brief: proj", context)
-        self.assertIn("agentloop.py status`", context)   # how to answer "how is the run going?" with no skill
-        self.assertIn("agentloop.py brief`", context)    # and how to refresh the brief
+        self.assertIn("supersprint.py status`", context)   # how to answer "how is the run going?" with no skill
+        self.assertIn("supersprint.py brief`", context)    # and how to refresh the brief
         os.chdir(self.tmp)
         self.assertEqual(self.run_cli("brief", "--hook"), "")
 
@@ -192,7 +192,7 @@ class TrelloBareLayoutTest(Base):
         out = json.loads(self.run_cli("prepare", "901", "#902"))
         [t] = out["tickets"]
         self.assertTrue(t["created"])
-        self.assertEqual(out["project"]["dir"], str(self.root / ".agent-loop"))
+        self.assertEqual(out["project"]["dir"], str(self.root / ".supersprint"))
         self.assertEqual(out["project"]["exclusive"], ["alembic/versions/"])
         wt = self.root / "901"
         self.assertEqual((wt / ".env").read_text(), "X=1\n")
@@ -241,7 +241,7 @@ class TrelloBareLayoutTest(Base):
         self.assertEqual(json.loads(self.run_cli("tickets", "904"))[0]["base"], "origin/main")
 
     def test_handoffs_and_mark(self):
-        d = self.root / ".agent-loop" / "handoffs"
+        d = self.root / ".supersprint" / "handoffs"
         (d / "901.md").write_text(
             "---\nid: 901\ntitle: List the runs\nstatus: ready\nbranch: feat/901-list-the-runs\nupdated: 2026-10-26T10:00\n---\n\n"
             "## Summary\nLists runs.\n\n## Decisions\n- Paginate with PaginationPage.\n\n## Commit message\nfeat: list the runs\n")
@@ -257,7 +257,7 @@ class TrelloBareLayoutTest(Base):
         got = json.loads(self.run_cli("detect", "--tracker-url", "https://trello.com/b/aBc123Xy/team"))
         f, c = got["facts"], got["config"]
         self.assertEqual(f["layout"], "bare repo with sibling worktrees")
-        self.assertEqual(f["store"], str(self.root / ".agent-loop"))
+        self.assertEqual(f["store"], str(self.root / ".supersprint"))
         self.assertEqual((c["mainWorktree"], c["worktreePath"]), ("main", "{root}/{id}"))
         self.assertEqual(c["checks"], ["make lint", "make test-unit"])
         self.assertEqual(c["tracker"]["board"], "aBc123Xy")
@@ -294,7 +294,7 @@ class StackTopTest(Base):
         self.clone = self.tmp / "app"
         sh("git", "clone", "-q", str(self.origin), str(self.clone))
         os.chdir(self.clone)
-        state = self.clone / ".git" / "agent-loop"
+        state = self.clone / ".git" / "supersprint"
         state.mkdir()
         cfg = al.merged(al.DEFAULT_CONFIG, {"repo": "o/app", "setup": [], "tracker": {
             "type": "file", "columns": {"ready": "Todo"}, "show": ["Todo", "Review"], "done": ["Done"]}})
@@ -389,7 +389,7 @@ class GitHubCloneLayoutTest(Base):
 
     def test_state_lives_in_git_dir_and_is_invisible(self):
         p = al.find_project()
-        self.assertEqual(p.dir, self.clone / ".git" / "agent-loop")
+        self.assertEqual(p.dir, self.clone / ".git" / "supersprint")
         self.assertEqual(p.root, self.clone)
         self.assertEqual(al.git(self.clone, "status", "--porcelain"), "")
         self.assertEqual(p.worktree("12"), self.tmp / "app-worktrees" / "12")
@@ -406,18 +406,37 @@ class GitHubCloneLayoutTest(Base):
         wt = Path(out["tickets"][0]["worktree"])
         self.assertEqual(wt, self.tmp / "app-worktrees" / "11")
         self.assertTrue((wt / "AGENTS.md").is_file())
-        self.assertEqual(al.find_project(wt).dir, self.clone / ".git" / "agent-loop")
+        self.assertEqual(al.find_project(wt).dir, self.clone / ".git" / "supersprint")
         self.run_cli("move", "11", "review")
         self.assertEqual(self.gh_calls[-1][-4:], ("--field", "Status", "--value", "In review"))
         self.assertIn("https://github.com/o/app/issues/11", self.gh_calls[-1])
 
+    def test_project_set_up_as_agent_loop_keeps_its_folder(self):
+        old = self.clone / ".git" / "agent-loop"   # the folder's name before 0.12.0
+        (self.clone / ".git" / "supersprint").rename(old)
+        self.assertEqual(al.find_project().dir, old)
+        self.assertEqual(al.detect(self.clone, "https://github.com/orgs/o/projects/7")["facts"]["store"], str(old))
+        self.run_cli("init")
+        self.assertFalse((self.clone / ".git" / "supersprint").exists())   # init reuses it, no second folder
+        out = json.loads(self.run_cli("prepare", "11"))
+        self.assertEqual(al.find_project(Path(out["tickets"][0]["worktree"])).dir, old)
+
+    def test_new_folder_name_wins_over_the_old_one(self):
+        shutil.copytree(self.clone / ".git" / "supersprint", self.clone / ".git" / "agent-loop")
+        self.assertEqual(al.find_project().dir, self.clone / ".git" / "supersprint")
+
+    def test_checkouts_old_excluded_folder_is_found(self):
+        shutil.move(self.clone / ".git" / "supersprint", self.clone / ".agent-loop")
+        p = al.find_project(self.clone)
+        self.assertEqual((p.root, p.dir), (self.clone, self.clone / ".agent-loop"))
+
     def test_sibling_worktree_finds_the_checkouts_excluded_state_folder(self):
-        shutil.copytree(self.clone / ".git" / "agent-loop", self.clone / ".agent-loop")
+        shutil.copytree(self.clone / ".git" / "supersprint", self.clone / ".supersprint")
         out = json.loads(self.run_cli("prepare", "11"))
         wt = Path(out["tickets"][0]["worktree"])
-        self.assertFalse((wt / ".agent-loop").exists())
+        self.assertFalse((wt / ".supersprint").exists())
         p = al.find_project(wt)
-        self.assertEqual((p.root, p.dir), (self.clone, self.clone / ".agent-loop"))
+        self.assertEqual((p.root, p.dir), (self.clone, self.clone / ".supersprint"))
 
     def test_doctor_passes(self):
         out = self.run_cli("doctor")
@@ -480,8 +499,8 @@ class JiraTest(Base):
         cfg["repo"] = "o/app"
         cfg["tracker"].update(columns={"ready": "To Do", "doing": "In Progress", "review": "In Review"},
                               show=["To Do", "In Progress", "In Review"], done=["Done"])
-        (self.clone / ".git" / "agent-loop").mkdir()
-        (self.clone / ".git" / "agent-loop" / "config.json").write_text(json.dumps(cfg))
+        (self.clone / ".git" / "supersprint").mkdir()
+        (self.clone / ".git" / "supersprint" / "config.json").write_text(json.dumps(cfg))
         os.environ.update(JIRA_EMAIL="me@acme.com", JIRA_API_TOKEN="tok")
 
     def test_jira_tickets(self):

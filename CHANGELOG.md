@@ -3,15 +3,23 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org/); before 1.0, a
 minor version can change configuration keys, and its entry says how to update.
 
-## Unreleased
+## 0.12.0 (2026-12-07)
+
+agent-loop is now **supersprint**, a Devōt project.
 
 ### Changed
 
+- **New name.** The plugin, its marketplace and its commands are `supersprint`: the skills are
+  `/supersprint:setup`, `/supersprint:sprint`, `/supersprint:ship` and `/supersprint:ingest`, the
+  panel opens with `/supersprint-panel`, and the CLI is `scripts/supersprint.py`.
+- **New home.** The repository is `devot-team/supersprint`. It stays open source under MIT;
+  the copyright holder is now Devōt solutions d.o.o.
+- Agent processes get `SUPERSPRINT=1` in their environment. `AGENT_LOOP=1` is still set too.
 - **The panel's band and notifications follow the newest run.** Opening a past run from the Runs
   screen changes only the pane: the band keeps showing the live run, and its tickets are still
   announced.
 - **The one-line band names the run's state.** A quiet run reads `quiet for 20m`, a stopped run
-  `stopped · resume: agentloop.py run --resume <id> --detach` (in the error colour), and a finished
+  `stopped · resume: supersprint.py run --resume <id> --detach` (in the error colour), and a finished
   run `finished · 1 ready · 1 needs you · 2 deferred`. A field with no text is left out, so the line
   never shows an empty field between separators. The line is in the warning colour while a ticket
   needs you or the run is quiet.
@@ -19,6 +27,16 @@ minor version can change configuration keys, and its entry says how to update.
   A count of zero is left out, here and in the pane header.
 - **What the panel announced is kept in session state.** A reload of the panel repeats no
   notification, and announces a ticket that came to need you while it reloaded.
+
+### How to update
+
+1. Remove the old plugin and add the new marketplace:
+   `/plugin uninstall agent-loop`, then `/plugin marketplace add devot-team/supersprint` and
+   `/plugin install supersprint@supersprint`.
+2. Nothing to do in your projects. A new project's state goes in `.git/supersprint` (or
+   `.supersprint/`), but a project that already has `.git/agent-loop` (or `.agent-loop/`) keeps
+   using it: the CLI and the panel look for the new name first, then the old one. To move to the
+   new name, rename the folder.
 
 ## 0.11.0 (2026-12-07)
 

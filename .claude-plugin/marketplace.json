@@ -1,13 +1,13 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "agent-loop",
-  "description": "agent-loop: a parallel plan, build, review and fix loop over your sprint's tickets, for Claude Code",
+  "name": "supersprint",
+  "description": "supersprint: a parallel plan, build, review and fix loop over your sprint's tickets, for Claude Code",
   "owner": {
-    "name": "Juraj Sulimanović"
+    "name": "Devōt solutions d.o.o."
   },
   "plugins": [
     {
-      "name": "agent-loop",
+      "name": "supersprint",
       "description": "Run your sprint's tickets in parallel: each ticket is planned, built, checked by independent reviewers and fixed until they agree, and you approve only the pull requests. Trello, Jira, GitHub Projects or a local file.",
       "source": "./"
     }

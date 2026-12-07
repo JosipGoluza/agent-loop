@@ -1,4 +1,4 @@
-# agent-loop
+# supersprint
 
 Run your sprint's tickets in parallel with Claude Code. Each ticket is planned, built, checked by
 independent reviewers and fixed until they agree. You only approve the pull requests.
@@ -45,13 +45,13 @@ ship.
 No board or credentials needed. In Claude Code:
 
 ```
-/plugin marketplace add Juraj-Sulimanovic/agent-loop
-/plugin install agent-loop@agent-loop
+/plugin marketplace add devot-team/supersprint
+/plugin install supersprint@supersprint
 ```
 
-Then, in a session in any GitHub repository: run `/agent-loop:setup` and pick **File (no board
-yet)**, ask the session to add two small tickets to `tickets.json` in the agent-loop folder, and
-run `/agent-loop:sprint`. `/agent-loop:sprint status` shows the result; nothing is pushed.
+Then, in a session in any GitHub repository: run `/supersprint:setup` and pick **File (no board
+yet)**, ask the session to add two small tickets to `tickets.json` in the supersprint folder, and
+run `/supersprint:sprint`. `/supersprint:sprint status` shows the result; nothing is pushed.
 
 ## Quick start
 
@@ -66,17 +66,20 @@ run `/agent-loop:sprint`. `/agent-loop:sprint status` shows the result; nothing 
 
 ## Install
 
+Coming from agent-loop? Uninstall it first; your projects keep working as they are (see the
+[changelog](CHANGELOG.md)).
+
 ### Claude Code
 
 ```
-/plugin marketplace add Juraj-Sulimanovic/agent-loop
-/plugin install agent-loop@agent-loop
+/plugin marketplace add devot-team/supersprint
+/plugin install supersprint@supersprint
 ```
 
 The sprint runs in the background (see [Runs](#runs)). In Claude Code the plugin shows it live: a
 one-line band above the prompt (progress, the busiest ticket, how many need you, elapsed time; a
 line per ticket when there is room), and a pane beside the chat that opens by itself when a sprint
-starts. Watching only reads the run's files, so it costs no tokens. `/agent-loop-panel` opens the
+starts. Watching only reads the run's files, so it costs no tokens. `/supersprint-panel` opens the
 pane again. The pane works from the keyboard: `j`/`k` move, Enter opens a ticket (plan, findings,
 fixes, change, handoff note) or an agent (live activity, answer, prompt, tokens and cost), `1`–`4`
 switch Board, Runs, Run and Ship, Esc goes back, `/` filters and `?` lists the keys. Stop, resume,
@@ -91,8 +94,8 @@ panel is Claude Code only.
 #### Codex
 
 ```bash
-codex plugin marketplace add Juraj-Sulimanovic/agent-loop
-codex plugin add agent-loop@agent-loop
+codex plugin marketplace add devot-team/supersprint
+codex plugin add supersprint@supersprint
 ```
 
 Approve the session hook of the plugin one time, in `/hooks`.
@@ -100,7 +103,7 @@ Approve the session hook of the plugin one time, in `/hooks`.
 #### Cursor
 
 ```bash
-git clone https://github.com/Juraj-Sulimanovic/agent-loop ~/.cursor/plugins/local/agent-loop
+git clone https://github.com/devot-team/supersprint ~/.cursor/plugins/local/supersprint
 ```
 
 Reload Cursor (**Developer: Reload Window**). Make sure that the plugin shows in **Customize**.
@@ -116,14 +119,14 @@ the folder in `~/.cursor/settings.json` to load it there.
 
 ### Requirements
 
-- Python 3.10 or later. agent-loop uses only the standard library.
+- Python 3.10 or later. supersprint uses only the standard library.
 - `git` and the GitHub CLI (`gh`), logged in.
 - The agent tools that you use, installed and logged in: `claude`, `codex` (`codex login`),
   `cursor-agent` (`cursor-agent login`).
 
 ## Set up a repository
 
-Open a session in the repository. Use the `setup` skill (in Claude Code: `/agent-loop:setup`).
+Open a session in the repository. Use the `setup` skill (in Claude Code: `/supersprint:setup`).
 It finds the layout, the branch, the checks and the setup commands. It asks for the tracker, its
 columns and the tool for each stage. Then it writes the configuration and runs `doctor` until all
 checks pass.
@@ -135,18 +138,18 @@ Keep the tracker credentials in environment variables. Do not write them in a fi
 | Trello | `TRELLO_KEY`, `TRELLO_TOKEN` |
 | GitHub Projects | `gh auth refresh -s project` |
 | Jira | `JIRA_EMAIL`, `JIRA_API_TOKEN` |
-| File | None. Put the tickets in `tickets.json` in the agent-loop folder. |
+| File | None. Put the tickets in `tickets.json` in the supersprint folder. |
 
 Then write the sprint goal in `sprint.md`. The brief shows it in each session.
 
 ### Where the files are
 
-agent-loop keeps its state out of your commits.
+supersprint keeps its state out of your commits.
 
 | Layout | State folder | Ticket worktrees |
 |---|---|---|
-| Plain clone | `<clone>/.git/agent-loop/` | `<clone>/../<repo>-worktrees/<id>` |
-| Bare repository with worktrees | `<root>/.agent-loop/` | `<root>/<id>` |
+| Plain clone | `<clone>/.git/supersprint/` | `<clone>/../<repo>-worktrees/<id>` |
+| Bare repository with worktrees | `<root>/.supersprint/` | `<root>/<id>` |
 
 The state folder holds the configuration, `sprint.md`, the knowledge, the decisions log, the
 plans, the handoff notes and the runs.
@@ -161,16 +164,16 @@ plans, the handoff notes and the runs.
 | `ingest <path>` | Add transcripts, documents or test files to the project knowledge. |
 | `ship [ids]` | Put the ready tickets into PR stacks, then push and open the pull requests after your approval. |
 
-In Claude Code, the skills are `/agent-loop:<skill>`. Codex and Cursor find them by name.
+In Claude Code, the skills are `/supersprint:<skill>`. Codex and Cursor find them by name.
 
 `--plan` stops after the planning step. `sprint status` shows the plans and asks whether to
-continue with them (`agentloop.py run --resume <run> --build`).
+continue with them (`supersprint.py run --resume <run> --build`).
 
 Each session starts with the brief, from a session hook. To refresh it during a session, ask for
 it: the brief names the command.
 
-The skills use `scripts/agentloop.py`. You can also use it directly. For the commands, run
-`python3 scripts/agentloop.py --help`.
+The skills use `scripts/supersprint.py`. You can also use it directly. For the commands, run
+`python3 scripts/supersprint.py --help`.
 
 ## Which tickets run
 
@@ -184,11 +187,11 @@ ticket starts on the top branch of that stack. So it also has the pull requests 
 above its blockers. A blocker with no pull request blocks the ticket. Blockers in two separate
 stacks block it too, and the reason names the top branch of each stack.
 
-agent-loop reads the blockers from Jira links and GitHub issue dependencies. On other trackers,
+supersprint reads the blockers from Jira links and GitHub issue dependencies. On other trackers,
 it reads `#123` references below a `Blockers` heading, or after "Blocked by" or "Depends on".
 
 Two tickets that change the same file do not run in the same batch. The same rule applies to the
-`exclusive` paths, for example lockfiles and migration folders. agent-loop holds the second
+`exclusive` paths, for example lockfiles and migration folders. supersprint holds the second
 ticket for a later run and tells you why.
 
 ## Waiting tickets and stacked branches
@@ -222,7 +225,7 @@ A waiting ticket is deferred to the next run when its blocker did not finish rea
 *needs you* when its blockers cannot be put in a line. With `commitAtHandoff` off, the loop
 commits nothing, and an overlapping ticket waits for the next run.
 
-The commit at handoff is made by `agentloop.py`, not by an agent, with your git identity, signing
+The commit at handoff is made by `supersprint.py`, not by an agent, with your git identity, signing
 and commit hooks. If a hook fails, the ticket needs you. Push and pull requests still wait for your
 approval in the ship skill. In a repository whose `AGENTS.md` says that agents never commit, turn
 this on only when you accept these local commits.
@@ -297,7 +300,7 @@ billing) is high risk. It gets a security reviewer and three skeptics for each f
 `ship` skill shows its full diff and asks for a careful human review.
 
 **Guidance.** A `REVIEW.md` file at the root of the repository tells the reviewers what is
-important and what to skip. `agentloop.py findings` shows findings that occur again across runs,
+important and what to skip. `supersprint.py findings` shows findings that occur again across runs,
 so that you can fix them at the source.
 
 Each handoff note has **Testing**, **Risk** and **How to revert**. The `ship` skill puts them in the
@@ -315,7 +318,7 @@ repository documents and the tickets. It makes the changes only after your appro
 The brief lists each item in one line, without the content. The planner selects the items that a
 ticket needs, and the later steps get their paths.
 
-When you ship a ticket, agent-loop adds its decisions to `decisions.md`. The brief shows this
+When you ship a ticket, supersprint adds its decisions to `decisions.md`. The brief shows this
 log in each session.
 
 ## Permissions and cost
@@ -366,15 +369,15 @@ To decrease the cost, decrease `review.lenses`, set `review.verify` to `false`, 
 
 ## Runs
 
-One engine runs every sprint, from every tool: `agentloop.py run` (`scripts/runner.py`). It runs
+One engine runs every sprint, from every tool: `supersprint.py run` (`scripts/runner.py`). It runs
 each stage headless with the tool that the configuration names (`claude`, `codex` or
 `cursor-agent`). The `sprint` skill starts it with `--detach`, so it runs in the background while
 you keep working. Follow it in the panel (Claude Code) or with `sprint status`.
 
 Each run has a folder in `runs/<run id>/` in the state folder. It contains `run.json` (the stage
 of each ticket and the summary), `log.txt`, the prompt and result of each agent call, and the
-findings of each review round. `agentloop.py stop [run]` stops the run, and `--ticket <id>`
-stops one ticket; the run stays resumable. `agentloop.py run --resume <run id>` continues with
+findings of each review round. `supersprint.py stop [run]` stops the run, and `--ticket <id>`
+stops one ticket; the run stays resumable. `supersprint.py run --resume <run id>` continues with
 the results that it has already.
 
 ## Troubleshooting
@@ -384,7 +387,7 @@ the results that it has already.
 | The brief says "Board unavailable". | Set the tracker credentials in the shell that starts the agent tool. |
 | GitHub Projects: "missing required scopes". | Run `gh auth refresh -s project`. |
 | Codex stops with a missing API key. | Your Codex configuration uses a custom provider. Set its key, or set `"agentArgs": {"codex": ["--ignore-user-config"]}`. |
-| Cursor asks if you trust the folder. | Update agent-loop. The runner gives `--trust` to Cursor for each worktree. |
+| Cursor asks if you trust the folder. | Update supersprint. The runner gives `--trust` to Cursor for each worktree. |
 | A ticket stays "in flight". | It has work in its worktree or an open pull request. Ship it, or remove the worktree. |
 
 ## Development
@@ -402,4 +405,4 @@ To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems 
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT, © 2026 Devōt solutions d.o.o. See [LICENSE](LICENSE).

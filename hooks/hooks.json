@@ -1,5 +1,5 @@
 {
-  "description": "Inject the project brief (board, sprint, requirements, PRs, agent handoffs) at session start, inside a project that has .agent-loop/config.json",
+  "description": "Inject the project brief (board, sprint, requirements, PRs, agent handoffs) at session start, inside a project that has .supersprint/config.json",
   "hooks": {
     "SessionStart": [
       {
@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/agentloop.py\" brief --hook",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/supersprint.py\" brief --hook",
             "timeout": 45
           }
         ]

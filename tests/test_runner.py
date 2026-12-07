@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.stdin = io.StringIO("")  # hooks read stdin; never block on the runner's
-import agentloop as al  # noqa: E402
+import supersprint as al  # noqa: E402
 import runner  # noqa: E402
 
 FILES = {"1": ["a.py"], "2": ["a.py", "b.py"], "3": ["alembic/versions/x.py"], "4": ["alembic/versions/y.py"],
@@ -208,7 +208,7 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(summary["ready"], [])
         # no note to ship from and no commit: /w/3 is no repository, so a commit would have failed differently
         self.assertEqual([(n["ref"], n["question"]) for n in summary["needsHuman"]],
-                         [("#3", "the handoff step failed twice; `agentloop.py run --resume r1` tries only the handoff again")])
+                         [("#3", "the handoff step failed twice; `supersprint.py run --resume r1` tries only the handoff again")])
         self.assertEqual(summary["deferred"], [{"id": "7", "ref": "#7", "reason": "waits on #3, which did not finish ready"}])
         self.assertEqual(al.read_handoff(self.tmp / "handoffs" / "3.md")["status"], "needs-human")
         # the resume it suggests calls only the handoff again: every other answer is saved
@@ -375,7 +375,7 @@ class LoopTest(unittest.TestCase):
             os.utime(p, (t, t))
 
     def beat_threads(self):
-        return [th for th in threading.enumerate() if th.name == "agent-loop-heartbeat" and th.is_alive()]
+        return [th for th in threading.enumerate() if th.name == "supersprint-heartbeat" and th.is_alive()]
 
     def test_a_live_run_refreshes_its_heartbeat_and_stops_it_at_the_end(self):
         run = self.make_run(["3"])
@@ -521,7 +521,7 @@ class LoopTest(unittest.TestCase):
 
 
 class RunCommandTest(unittest.TestCase):
-    """`agentloop.py run` end to end on a real clone with the file tracker and a fake adapter."""
+    """`supersprint.py run` end to end on a real clone with the file tracker and a fake adapter."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
@@ -532,7 +532,7 @@ class RunCommandTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"], check=True)
         subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], check=True)
         subprocess.run(["git", "clone", "-q", str(origin), str(self.clone)], check=True)
-        state = self.clone / ".git" / "agent-loop"
+        state = self.clone / ".git" / "supersprint"
         state.mkdir()
         cfg = al.merged(al.DEFAULT_CONFIG, {"repo": "", "commitAtHandoff": False,  # the fake adapter stages nothing to commit
                                             "tracker": {"type": "file", "columns": {"ready": "Todo"}, "show": ["Todo"], "done": ["Done"]}})
@@ -562,7 +562,7 @@ class RunCommandTest(unittest.TestCase):
         self.assertEqual([r["ref"] for r in summary["ready"]], ["#1"])          # #7 is blocked by #9, not run
         self.assertEqual(summary["needsHuman"][0]["ref"], "#6")
         self.assertTrue((self.tmp / "app-worktrees" / "1" / "a.py").is_file())
-        self.assertNotIn("commit", al.read_handoff(self.clone / ".git" / "agent-loop" / "handoffs" / "1.md"))  # commitAtHandoff off
+        self.assertNotIn("commit", al.read_handoff(self.clone / ".git" / "supersprint" / "handoffs" / "1.md"))  # commitAtHandoff off
         status = io.StringIO()
         with redirect_stdout(status):
             al.main(["status"])
@@ -576,7 +576,7 @@ class RunCommandTest(unittest.TestCase):
         moved = io.StringIO()
         with redirect_stdout(moved):
             al.main(["move", "1", "Done"])
-        tickets = json.loads((self.clone / ".git" / "agent-loop" / "tickets.json").read_text())
+        tickets = json.loads((self.clone / ".git" / "supersprint" / "tickets.json").read_text())
         self.assertEqual(tickets[0]["status"], "Done")
 
     def test_the_stop_command_ends_the_run_and_resume_continues(self):
@@ -621,7 +621,7 @@ class RunCommandTest(unittest.TestCase):
                 signal.signal(signal.SIGUSR1, prev)
         self.assertFalse(thread.is_alive(), "the run did not stop")
         self.assertEqual(errors, [])
-        runs = self.clone / ".git" / "agent-loop" / "runs"
+        runs = self.clone / ".git" / "supersprint" / "runs"
         run_dir = max(runs.iterdir(), key=lambda p: (p / "run.json").stat().st_mtime)
         state = json.loads((run_dir / "run.json").read_text())
         self.assertIsNone(state.get("finished"))
@@ -688,7 +688,7 @@ class GitAdapter:
 
 
 class StackingRunTest(unittest.TestCase):
-    """`agentloop.py run` with the handoff commit: waiting tickets stack on the finished ones."""
+    """`supersprint.py run` with the handoff commit: waiting tickets stack on the finished ones."""
 
     TICKETS = [{"id": 1, "name": "One", "status": "Todo"},
                {"id": 2, "name": "Two", "status": "Todo", "blockers": [1]},
@@ -705,7 +705,7 @@ class StackingRunTest(unittest.TestCase):
         git("clone", "-q", str(origin), str(self.clone))
         for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
             git("-C", str(self.clone), "config", key, value)
-        self.state = self.clone / ".git" / "agent-loop"
+        self.state = self.clone / ".git" / "supersprint"
         self.state.mkdir()
         self.configure()
         self.cwd = os.getcwd()

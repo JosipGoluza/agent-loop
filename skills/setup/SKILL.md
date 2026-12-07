@@ -1,17 +1,17 @@
 ---
 name: setup
-description: Set up or reconfigure agent-loop for the repository the session is in. Detects the repo layout, checks, setup commands and PR template, asks for the tracker (Trello, GitHub Projects, Jira or a local file) and its columns and which agent tool (Claude Code, Codex, Cursor) runs each stage, writes the config and runs the doctor.
+description: Set up or reconfigure supersprint for the repository the session is in. Detects the repo layout, checks, setup commands and PR template, asks for the tracker (Trello, GitHub Projects, Jira or a local file) and its columns and which agent tool (Claude Code, Codex, Cursor) runs each stage, writes the config and runs the doctor.
 argument-hint: "[tracker board URL]"
 disable-model-invocation: true
 ---
 
-# Set up agent-loop for this repository
+# Set up supersprint for this repository
 
 Find what the repository already tells you. Ask only for what you cannot find. Write the
 configuration. Then make sure that it works.
 
-The CLI is `scripts/agentloop.py` in this plugin, two directories above this file:
-`AL="python3 <plugin root>/scripts/agentloop.py"`.
+The CLI is `scripts/supersprint.py` in this plugin, two directories above this file:
+`AL="python3 <plugin root>/scripts/supersprint.py"`.
 
 Ask the user one step at a time, with a few questions in each step. Use multiple choice when you
 have a question tool. Put the detected value first and mark it "(Recommended)". Do not ask about
@@ -151,6 +151,6 @@ Tell the user:
 - Write the sprint goal in `<state folder>/sprint.md`.
 - Add meeting transcripts, specifications and test files with the ingest skill.
 - Each new session in this repository starts with the brief.
-- For the first run, try one ticket with `/agent-loop:sprint <id> --plan`, then the whole sprint
-  with `/agent-loop:sprint`. A run continues in the background: the agent-loop panel shows its
-  progress, and `/agent-loop:sprint status` reports on it.
+- For the first run, try one ticket with `/supersprint:sprint <id> --plan`, then the whole sprint
+  with `/supersprint:sprint`. A run continues in the background: the supersprint panel shows its
+  progress, and `/supersprint:sprint status` reports on it.

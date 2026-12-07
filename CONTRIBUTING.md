@@ -29,7 +29,7 @@ Issues and pull requests are welcome.
 4. Use conventional commit messages: `feat: …`, `fix: …`, `docs: …`, `chore: …`.
 5. In the pull request, say what changed, why, and how you tested it.
 
-The loop lives in one place, `scripts/runner.py`, for every tool. `scripts/agentloop.py` is the
+The loop lives in one place, `scripts/runner.py`, for every tool. `scripts/supersprint.py` is the
 CLI the skills call; `scripts/stacking.py` builds the pull request stacks for the ship skill.
 
 AI-assisted contributions are fine. You are responsible for what you submit: read it, test it,

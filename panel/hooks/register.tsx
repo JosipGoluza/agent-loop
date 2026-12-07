@@ -9,23 +9,23 @@ import { forget, load, loadDetail, loadFactory } from './reader'
 import { band, countsText, pane } from './views'
 import type { Act } from './views'
 
-// A live view of the newest agent-loop run in this project. reader.ts turns the run folder into a
+// A live view of the newest supersprint run in this project. reader.ts turns the run folder into a
 // snapshot, and the opened ticket or agent into its detail; nav.ts says what the keys do; views.tsx
 // draws it. This module keeps that state, refreshes it, and hooks the band, the pane and its keys.
 
-const PANE = 'agent-loop'
+const PANE = 'supersprint'
 const TICK_MS = 1000 // a live run refreshes every second: only what changed is read again
 const IDLE_MS = 5000 // a finished or stopped run, or none, every five
 const BAND_AFTER_MS = 30 * 60 * 1000 // the band shows a finished or stopped run this long, then makes way
 
 // Change a tag when its value changes shape: it declines what an earlier version stored.
-const snapshot = atom({ plugin: 'agent-loop', key: 'snapshot' } as const, null, { shape: 'snapshot-7' }) // the run the pane shows
-const newest = atom({ plugin: 'agent-loop', key: 'newest' } as const, null, { shape: 'newest-1' }) // the live run: band and notifications
-const announced = atom({ plugin: 'agent-loop', key: 'announced' } as const, null, { shape: 'announced-1' })
-const nav = atom({ plugin: 'agent-loop', key: 'nav' } as const, EMPTY, { shape: 'nav-2' })
-const detail = atom({ plugin: 'agent-loop', key: 'detail' } as const, null, { shape: 'detail-1' })
-const factory = atom({ plugin: 'agent-loop', key: 'factory' } as const, null, { shape: 'factory-1' })
-const findingsText = atom({ plugin: 'agent-loop', key: 'findings' } as const, '', { shape: 'findings-1' })
+const snapshot = atom({ plugin: 'supersprint', key: 'snapshot' } as const, null, { shape: 'snapshot-7' }) // the run the pane shows
+const newest = atom({ plugin: 'supersprint', key: 'newest' } as const, null, { shape: 'newest-1' }) // the live run: band and notifications
+const announced = atom({ plugin: 'supersprint', key: 'announced' } as const, null, { shape: 'announced-1' })
+const nav = atom({ plugin: 'supersprint', key: 'nav' } as const, EMPTY, { shape: 'nav-2' })
+const detail = atom({ plugin: 'supersprint', key: 'detail' } as const, null, { shape: 'detail-1' })
+const factory = atom({ plugin: 'supersprint', key: 'factory' } as const, null, { shape: 'factory-1' })
+const findingsText = atom({ plugin: 'supersprint', key: 'findings' } as const, '', { shape: 'findings-1' })
 
 let lastLoad = 0
 let inFlight: Promise<void> | null = null // a slow refresh (git in many worktrees) must not overlap the next
@@ -110,12 +110,12 @@ async function notify($: EngineInterface, next: Snapshot | null) {
 let seen: { runId: string; isLive: boolean } | null | undefined
 
 // A sprint started (a new run, or a stopped or planned one resumed) opens the pane by itself. The
-// run already there when the session starts does not: /agent-loop-panel opens that one.
+// run already there when the session starts does not: /supersprint-panel opens that one.
 async function openOnStart($: EngineInterface, s: Snapshot | null) {
   const isLive = s !== null && (s.liveness === 'running' || s.liveness === 'quiet')
   const isStart = seen !== undefined && s !== null && isLive && (seen === null || seen.runId !== s.runId || !seen.isLive)
   seen = s ? { runId: s.runId, isLive } : null
-  if (isStart) await $.ui.open({ id: PANE, title: 'agent-loop', closeOnEscape: true })
+  if (isStart) await $.ui.open({ id: PANE, title: 'supersprint', closeOnEscape: true })
 }
 
 async function tick($: EngineInterface, force = false) {
@@ -181,7 +181,7 @@ async function perform($: EngineInterface, id: string) {
     return
   }
   const cwd = await $.session.root()
-  const result = await $.process.run(['python3', `${$.plugin.root}/scripts/agentloop.py`, ...command.argv], { cwd }).catch((e: unknown) => ({
+  const result = await $.process.run(['python3', `${$.plugin.root}/scripts/supersprint.py`, ...command.argv], { cwd }).catch((e: unknown) => ({
     exitCode: 1,
     stdout: '',
     stderr: e instanceof Error ? e.message : String(e),
@@ -233,7 +233,7 @@ function actions($: EngineInterface): Act {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'agent-loop-panel', description: 'Show the live progress of the agent-loop run' })
+    await $.command.register({ name: 'supersprint-panel', description: 'Show the live progress of the supersprint run' })
     forget()
     seen = undefined // the run already there is not a start
     // What was announced stays: it is session state, and this hook runs again at a hot reload.
@@ -243,12 +243,12 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'agent-loop-panel' }, async $ => {
+  on('command.run', { command: 'supersprint-panel' }, async $ => {
     forget() // the session may have moved into a project since it started
     await tick($, true)
-    const opened = await $.ui.open({ id: PANE, title: 'agent-loop', focus: true, closeOnEscape: true })
-    if (!(await read($, snapshot))) return { text: 'No agent-loop run in this project yet. The pane updates when one starts.' }
-    return { text: opened.isPlaced ? 'agent-loop pane opened. ? lists the keys.' : 'agent-loop pane is waiting for a wider terminal.' }
+    const opened = await $.ui.open({ id: PANE, title: 'supersprint', focus: true, closeOnEscape: true })
+    if (!(await read($, snapshot))) return { text: 'No supersprint run in this project yet. The pane updates when one starts.' }
+    return { text: opened.isPlaced ? 'supersprint pane opened. ? lists the keys.' : 'supersprint pane is waiting for a wider terminal.' }
   })
 
   // Escape undoes one layer (help, filter, screen) before it closes the pane; the arrows move
@@ -292,7 +292,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const el = $.ui.resolve(e)
     const s = await read($, snapshot)
-    if (!s) return <el.Text dimColor>No agent-loop run in this project yet.</el.Text>
+    if (!s) return <el.Text dimColor>No supersprint run in this project yet.</el.Text>
     return pane(el, s, {
       nav: await read($, nav),
       detail: await read($, detail),

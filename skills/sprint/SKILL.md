@@ -1,6 +1,6 @@
 ---
 name: sprint
-description: Plan, implement, review and fix every ready ticket on the board (or the ones named) in parallel, one agent chain per ticket in its own worktree, ending with a reviewed change (committed locally by default) and a handoff note per ticket. Runs in the background. `/agent-loop:sprint status [run]` reports on a run.
+description: Plan, implement, review and fix every ready ticket on the board (or the ones named) in parallel, one agent chain per ticket in its own worktree, ending with a reviewed change (committed locally by default) and a handoff note per ticket. Runs in the background. `/supersprint:sprint status [run]` reports on a run.
 argument-hint: "[ticket ids...] [--plan] | status [run id]"
 disable-model-invocation: true
 ---
@@ -11,8 +11,8 @@ The loop stops at reviewed changes. With `commitAtHandoff` on (the default), it 
 ready ticket locally on its branch; otherwise the change stays staged. It never pushes or opens a
 PR. The ship skill does that, after the user approves.
 
-The CLI is `scripts/agentloop.py` in this plugin, two directories above this file:
-`AL="python3 <plugin root>/scripts/agentloop.py"`.
+The CLI is `scripts/supersprint.py` in this plugin, two directories above this file:
+`AL="python3 <plugin root>/scripts/supersprint.py"`.
 
 If the user's argument is `status` (with or without a run id), skip to **Report on a run**.
 
@@ -41,9 +41,9 @@ Then it starts the loop in the background and prints `{run, pid, log, tickets}`.
 skipped tickets to stderr: report them. Asking for this skill is the user's approval to run it.
 
 A run takes from a few minutes to an hour. Do not wait for it in this turn. Tell the user the run
-id and that `/agent-loop:sprint status` reports on it. In Claude Code, the agent-loop pane opens by
+id and that `/supersprint:sprint status` reports on it. In Claude Code, the supersprint pane opens by
 itself within a few seconds to show its progress (in a narrow terminal it waits for more room), and
-`/agent-loop-panel` opens it again.
+`/supersprint-panel` opens it again.
 
 ## Report on a run
 

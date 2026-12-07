@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.stdin = io.StringIO("")
-import agentloop as al  # noqa: E402
+import supersprint as al  # noqa: E402
 import knowledge  # noqa: E402
 import runner  # noqa: E402
 
@@ -118,7 +118,7 @@ class KnowledgeInTheLoopTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         repo = self.tmp / "app"
         os.system(f"git init -q -b main {repo} && git -C {repo} -c user.name=t -c user.email=t@t commit -q --allow-empty -m i")
-        state = repo / ".git" / "agent-loop"
+        state = repo / ".git" / "supersprint"
         state.mkdir()
         cfg = al.merged(al.DEFAULT_CONFIG, {"tracker": {"type": "file", "columns": {"ready": "Todo"}, "show": ["Todo"], "done": ["Done"]}})
         (state / "config.json").write_text(json.dumps(cfg))

@@ -1,11 +1,11 @@
 {
-  "name": "agent-loop",
-  "version": "0.11.0",
+  "name": "supersprint",
+  "version": "0.12.0",
   "description": "Run your sprint's tickets in parallel: each ticket is planned, built, checked by independent reviewers and fixed until they agree, and you approve only the pull requests. Trello, Jira, GitHub Projects or a local file. Experimental outside Claude Code.",
   "author": {
-    "name": "Juraj Sulimanović"
+    "name": "Devōt solutions d.o.o."
   },
-  "repository": "https://github.com/Juraj-Sulimanovic/agent-loop",
+  "repository": "https://github.com/devot-team/supersprint",
   "license": "MIT",
   "keywords": [
     "tickets",
@@ -19,10 +19,10 @@
   "skills": "./skills/",
   "hooks": "./hooks/hooks.json",
   "interface": {
-    "displayName": "agent-loop",
+    "displayName": "supersprint",
     "shortDescription": "Project brief plus a parallel ticket loop",
     "longDescription": "Start every session already knowing the board, sprint goal, client requirements, open PRs and what other agents did; then plan, implement, review and fix tickets from Trello, GitHub Projects, Jira or a local file in parallel worktrees, with Claude Code, Codex or Cursor running each stage, and ship them on one confirmation.",
-    "developerName": "Juraj Sulimanović",
+    "developerName": "Devōt solutions d.o.o.",
     "category": "Productivity",
     "capabilities": [
       "Read",

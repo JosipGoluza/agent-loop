@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.stdin = io.StringIO("")
-import agentloop as al  # noqa: E402
+import supersprint as al  # noqa: E402
 import runner  # noqa: E402
 
 
@@ -169,7 +169,7 @@ class FindingsReportTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp()).resolve()
         repo = tmp / "app"
         sh("git", "init", "-q", "-b", "main", str(repo))
-        state = repo / ".git" / "agent-loop"
+        state = repo / ".git" / "supersprint"
         (state / "runs" / "r1").mkdir(parents=True)
         (state / "runs" / "r2").mkdir()
         cfg = al.merged(al.DEFAULT_CONFIG, {"tracker": {"type": "file"}})

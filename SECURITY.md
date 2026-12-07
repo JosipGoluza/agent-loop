@@ -1,13 +1,13 @@
 # Security
 
-agent-loop runs coding agents that edit code in your repositories, reads tracker credentials from
+supersprint runs coding agents that edit code in your repositories, reads tracker credentials from
 your environment, and prepares commands that push to GitHub. Please report security problems
 privately.
 
 ## Reporting a problem
 
 Use **Report a vulnerability** on the repository's
-[Security tab](https://github.com/Juraj-Sulimanovic/agent-loop/security/advisories/new). Include
+[Security tab](https://github.com/devot-team/supersprint/security/advisories/new). Include
 what you found, how to reproduce it, and what an attacker could do with it. Do not open a public
 issue.
 

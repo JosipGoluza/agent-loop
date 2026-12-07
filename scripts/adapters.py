@@ -129,7 +129,7 @@ def run(cmd: list[str], cwd: Path, timeout: int, log_path: Path | None, stdin: s
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True,
-                                env={**os.environ, "AGENT_LOOP": "1"})
+                                env={**os.environ, "SUPERSPRINT": "1", "AGENT_LOOP": "1"})  # AGENT_LOOP: the name before 0.12.0
     except FileNotFoundError as e:
         if log:
             log.close()

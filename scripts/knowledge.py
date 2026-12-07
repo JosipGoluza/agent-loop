@@ -1,7 +1,7 @@
 """Project knowledge: client transcripts, documents and test files, kept next to the project's
-agent-loop state and never committed.
+supersprint state and never committed.
 
-    <agent-loop dir>/knowledge/
+    <supersprint dir>/knowledge/
       index.json                 one entry per item (the source of truth)
       INDEX.md                   generated from index.json; the brief lists it
       items/<id>/original/...    the files as given

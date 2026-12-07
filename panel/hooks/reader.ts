@@ -179,16 +179,28 @@ async function summarize($: EngineInterface, dir: string, entry: Entry): Promise
 
 const parent = (dir: string) => dir.replace(/\/[^/]+\/?$/, '') || '/'
 
+// The state folder's name, newest first: agent-loop is the plugin's name before 0.12.0, and a project
+// set up then keeps its folder. supersprint.py's state_dir looks in the same order.
+const STATE_NAMES = ['supersprint', 'agent-loop']
+
+async function stateDirIn($: EngineInterface, dir: string, hidden: boolean): Promise<string | null> {
+  for (const name of STATE_NAMES) {
+    const d = `${dir}/${hidden ? '.' : ''}${name}`
+    if (await $.fs.exists(`${d}/config.json`)) return d
+  }
+  return null
+}
+
 async function findStateDir($: EngineInterface): Promise<string | null> {
   const root: string = await $.session.root()
   for (let dir = root; ; dir = parent(dir)) {
-    if (await $.fs.exists(`${dir}/.agent-loop/config.json`)) return `${dir}/.agent-loop`
+    const found = await stateDirIn($, dir, true)
+    if (found) return found
     if (dir === '/' || dir === parent(dir)) break
   }
   const git = await $.process.run(['git', '-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
   const common = git.exitCode === 0 ? git.stdout.trim() : ''
-  if (common && (await $.fs.exists(`${common}/agent-loop/config.json`))) return `${common}/agent-loop`
-  return null
+  return common ? stateDirIn($, common, false) : null
 }
 
 // How big the ticket's change is so far, staged or not, and the files it added.
@@ -766,9 +778,9 @@ export async function loadDetail($: EngineInterface, item: NavItem, s: Snapshot)
 const COLUMNS: BoardColumn[] = ['Ready', 'Blocked', 'In a run', 'Needs you', 'Ready to ship']
 const NOT_OPEN = new Set(['ready', 'deferred', 'stopped', 'planned', 'needs-human'])
 
-async function agentloop($: EngineInterface, args: string[]) {
+async function supersprint($: EngineInterface, args: string[]) {
   const cwd = await $.session.root()
-  return $.process.run(['python3', `${$.plugin.root}/scripts/agentloop.py`, ...args], { cwd }).catch(() => ({ exitCode: 1, stdout: '', stderr: '' }))
+  return $.process.run(['python3', `${$.plugin.root}/scripts/supersprint.py`, ...args], { cwd }).catch(() => ({ exitCode: 1, stdout: '', stderr: '' }))
 }
 
 function parsed(stdout: string): any {
@@ -792,9 +804,9 @@ export async function loadFactory($: EngineInterface, s: Snapshot | null): Promi
   if (!cache.stateDir) return null
   const now = await $.clock.now()
   const [ticketsRun, notesRun, stackRun] = await Promise.all([
-    agentloop($, ['tickets', '--all']),
-    agentloop($, ['handoffs']),
-    agentloop($, ['stack', 'plan']),
+    supersprint($, ['tickets', '--all']),
+    supersprint($, ['handoffs']),
+    supersprint($, ['stack', 'plan']),
   ])
   const cliTickets: { id?: string; ref?: string; name?: string; status?: string; reason?: string }[] =
     ticketsRun.exitCode === 0 && Array.isArray(parsed(ticketsRun.stdout)) ? parsed(ticketsRun.stdout) : []

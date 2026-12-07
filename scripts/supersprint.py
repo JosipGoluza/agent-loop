@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""agent-loop CLI: project brief, ticket selection, worktrees, handoffs and board moves.
+"""supersprint CLI: project brief, ticket selection, worktrees, handoffs and board moves.
 
 The skills call it for everything: setup, the brief, the sprint loop (`run`, in `runner.py`),
 its status, and the pull request stacks the ship skill builds (`stack`, in `stacking.py`).
 
-A project's state lives in an agent-loop directory holding `config.json`, found from the
+A project's state lives in a supersprint directory holding `config.json`, found from the
 current directory in this order:
 
-1. `.agent-loop/` in the current directory or any parent (a bare repo whose worktrees are
+1. `.supersprint/` in the current directory or any parent (a bare repo whose worktrees are
    sibling folders, like `<root>/.git` + `<root>/main` + `<root>/812`);
-2. `agent-loop/` inside the repository's shared git directory (`<clone>/.git/agent-loop`),
+2. `supersprint/` inside the repository's shared git directory (`<clone>/.git/supersprint`),
    which every worktree of the clone resolves to and which git never shows as untracked.
+
+Before 0.12.0 the plugin was called agent-loop, and so was this folder (`.agent-loop/`,
+`.git/agent-loop`). A project that still has one keeps using it: see `state_dir`.
 
 Trackers: Trello, GitHub Projects and Jira. Credentials come from the environment or from
 `gh auth`, never from a file:
@@ -165,7 +168,7 @@ def git_common_dir(start: Path) -> Path | None:
 
 
 def main_worktree(start: Path) -> Path | None:
-    """The checkout a ticket worktree was cut from: a git-excluded `.agent-loop/` lives only there."""
+    """The checkout a ticket worktree was cut from: a git-excluded `.supersprint/` lives only there."""
     out = subprocess.run(["git", "-C", str(start), "worktree", "list", "--porcelain"],
                          capture_output=True, text=True)
     if out.returncode != 0:
@@ -177,31 +180,47 @@ def main_worktree(start: Path) -> Path | None:
     return None
 
 
+STATE_NAMES = ("supersprint", "agent-loop")  # newest first; agent-loop is the plugin's name before 0.12.0
+
+
+def state_dir(parent: Path, hidden: bool) -> Path | None:
+    """The state folder with a `config.json` right under `parent`, or None.
+
+    `hidden` picks `.supersprint/` (a project root) over `supersprint/` (a git directory). A folder
+    under the old agent-loop name counts too, so projects set up before the rename keep their state.
+    """
+    for name in STATE_NAMES:
+        d = parent / (f".{name}" if hidden else name)
+        if (d / "config.json").is_file():
+            return d
+    return None
+
+
 def find_project(start: Path | None = None, config_file: Path | None = None) -> Project | None:
     here = (start or Path.cwd()).resolve()
     if config_file:
         common = git_common_dir(here)
         root = common.parent if common else here
         return Project(root, config_file.resolve().parent, normalize(json.loads(config_file.read_text())))
+    def load(root: Path, d: Path) -> Project:
+        return Project(root, d, normalize(json.loads((d / "config.json").read_text())))
+
     for d in (here, *here.parents):
-        cfg = d / ".agent-loop" / "config.json"
-        if cfg.is_file():
-            return Project(d, cfg.parent, normalize(json.loads(cfg.read_text())))
+        if found := state_dir(d, hidden=True):
+            return load(d, found)
     main = main_worktree(here) if here.exists() else None
-    if main and (main / ".agent-loop" / "config.json").is_file():
-        cfg = main / ".agent-loop" / "config.json"
-        return Project(main, cfg.parent, normalize(json.loads(cfg.read_text())))
+    if main and (found := state_dir(main, hidden=True)):
+        return load(main, found)
     common = git_common_dir(here) if here.exists() else None
-    if common and (common / "agent-loop" / "config.json").is_file():
-        cfg = common / "agent-loop" / "config.json"
-        return Project(common.parent, cfg.parent, normalize(json.loads(cfg.read_text())))
+    if common and (found := state_dir(common, hidden=False)):
+        return load(common.parent, found)
     return None
 
 
 def require_project(config_file: str | None = None) -> Project:
     p = find_project(config_file=Path(config_file) if config_file else None)
     if not p:
-        raise SystemExit("No agent-loop config for this directory; run /agent-loop:setup (or `agentloop.py init`).")
+        raise SystemExit("No supersprint config for this directory; run /supersprint:setup (or `supersprint.py init`).")
     return p
 
 
@@ -489,7 +508,7 @@ class JiraTracker(Tracker):
 
 
 class FileTracker(Tracker):
-    """Tickets in a JSON file in the agent-loop folder: for trying the loop out, and for teams without a board.
+    """Tickets in a JSON file in the supersprint folder: for trying the loop out, and for teams without a board.
 
     `tickets.json` is a list of {id, name, status, desc?, labels?, blockers?, url?}.
     """
@@ -797,7 +816,7 @@ def read_capped(path: Path, cap: int, optional: bool = False) -> str:
 def brief(p: Project, s: Snapshot) -> str:
     cfg, ref = p.config, s.tracker.ref
     out = [f"# Project brief: {cfg['name'] or p.repo_name}", ""]
-    out += [f"Main checkout `{p.main}`; ticket worktrees at `{p.worktree('<id>')}`; agent-loop state in `{p.dir}`."]
+    out += [f"Main checkout `{p.main}`; ticket worktrees at `{p.worktree('<id>')}`; supersprint state in `{p.dir}`."]
     if cfg["contextFiles"]:
         out += ["Domain and conventions: " + ", ".join(f"`{f}`" for f in cfg["contextFiles"]) + " (in any worktree)."]
     for e in s.errors:
@@ -972,7 +991,8 @@ def detect(start: Path, tracker_url: str | None) -> dict:
         "facts": {
             "layout": "bare repo with sibling worktrees" if bare else "clone",
             "root": str(root), "main": str(main), "gitDir": str(common), "remote": remote,
-            "defaultBranch": default, "store": str(root / ".agent-loop") if bare else str(common / "agent-loop"),
+            "defaultBranch": default, "store": str(state_dir(root, hidden=True) or root / ".supersprint") if bare
+                     else str(state_dir(common, hidden=False) or common / "supersprint"),
             "makeTargets": targets, "prTemplate": template,
             "reviewFile": (main / "REVIEW.md").is_file(),
             "agentsForbidCommits": bool(re.search(r"(?i)git commit.{0,120}(confirm|only after)", agents_md)),
@@ -1012,9 +1032,10 @@ def cmd_init(a) -> None:
     if store == "git":
         if not common:
             raise SystemExit("--store git needs a git repository")
-        d = common / "agent-loop"
+        d = state_dir(common, hidden=False) or common / "supersprint"
     else:
-        d = (Path(a.root).resolve() if a.root else common.parent if common else start) / ".agent-loop"
+        parent = Path(a.root).resolve() if a.root else common.parent if common else start
+        d = state_dir(parent, hidden=True) or parent / ".supersprint"
     d.mkdir(parents=True, exist_ok=True)
     target = d / "config.json"
     if target.exists() and not a.config:
@@ -1133,7 +1154,7 @@ def trim_brief(text: str, limit: int) -> str:
             head = re.sub(pattern, "", head, flags=re.S)
     if len(head) > limit:
         head = head[:limit].rsplit("\n", 1)[0]
-    return head.rstrip() + "\n\n(Brief shortened to fit; `brief.md` in the agent-loop folder has all of it.)\n"
+    return head.rstrip() + "\n\n(Brief shortened to fit; `brief.md` in the supersprint folder has all of it.)\n"
 
 
 def hook_input() -> dict:
@@ -1165,7 +1186,7 @@ def cmd_brief(a) -> None:
         pass
     if a.hook:
         al = f"python3 {Path(__file__).resolve()}"
-        intro = ("The agent-loop plugin generated this brief for the project this session runs in. It is current as of "
+        intro = ("The supersprint plugin generated this brief for the project this session runs in. It is current as of "
                  f"session start: to refresh it, run `{al} brief`. When the user asks how a sprint run is going, run "
                  f"`{al} status` (the latest run; add a run id for another, `--json` for all the data) and answer from it.\n\n")
         context = intro + trim_brief(text, a.max_chars)
@@ -1522,7 +1543,7 @@ def cmd_stack(a) -> None:
     import stacking
     if a.action == "verify":
         if len(a.ids) != 1:
-            raise SystemExit("usage: agentloop.py stack verify <the `built` file of stack build>")
+            raise SystemExit("usage: supersprint.py stack verify <the `built` file of stack build>")
         problems = stacking.verify(json.loads(Path(a.ids[0]).read_text()))
         print("\n".join(problems) or "ok")
         if problems:
@@ -1634,7 +1655,7 @@ def cmd_stop(a) -> None:
     if live == "finished":
         raise SystemExit(f"Run {run_id} has finished.")
     if live == "stopped" or not runner.pid_alive(state.get("pid")):
-        raise SystemExit(f"Run {run_id} is already stopped. Resume with `agentloop.py run --resume {run_id} --detach`.")
+        raise SystemExit(f"Run {run_id} is already stopped. Resume with `supersprint.py run --resume {run_id} --detach`.")
     tickets = None
     if a.ticket:
         tid = tracker_for(p).norm_id(a.ticket)
@@ -1772,7 +1793,7 @@ def cmd_knowledge(a) -> None:
     if a.json:
         print(json.dumps(items, indent=2))
     elif not items:
-        print("No knowledge yet; add some with `agentloop.py ingest <file or folder>`.")
+        print("No knowledge yet; add some with `supersprint.py ingest <file or folder>`.")
     else:
         print((knowledge.kdir(p.dir) / "INDEX.md").read_text())
 
@@ -1798,7 +1819,7 @@ def cmd_move(a) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="agentloop")
+    ap = argparse.ArgumentParser(prog="supersprint")
     ap.add_argument("--config", help="use this config file instead of looking one up")
     sub = ap.add_subparsers(dest="cmd", required=True)
     x = sub.add_parser("detect"); x.add_argument("--tracker-url"); x.set_defaults(fn=cmd_detect)

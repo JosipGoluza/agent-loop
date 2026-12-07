@@ -64,7 +64,7 @@ export function countsText(s: Snapshot): string {
   return [c.ready ? `${c.ready} ready` : '', needsText(c.needsHuman), c.deferred ? `${c.deferred} deferred` : ''].filter(Boolean).join(' · ')
 }
 
-const resumeHint = (s: Snapshot) => `stopped · resume: agentloop.py run --resume ${s.runId} --detach`
+const resumeHint = (s: Snapshot) => `stopped · resume: supersprint.py run --resume ${s.runId} --detach`
 
 export function livenessLabel(s: Snapshot): string {
   if (s.liveness === 'running') return 'running'
@@ -185,11 +185,11 @@ export function band(el: ElementTable, s: Snapshot, maxRows: number) {
       s.liveness === 'finished' ? '' : needsText(s.counts.needsHuman), // a finished line already counts them
       elapsed(s),
       s.estimateMs ? `~${short(s.estimateMs)} left` : '',
-      s.liveness === 'stopped' ? `resume: agentloop.py run --resume ${s.runId} --detach` : '',
+      s.liveness === 'stopped' ? `resume: supersprint.py run --resume ${s.runId} --detach` : '',
     ]
     return (
       <Text wrap="truncate-end" color={tone}>
-        <Text bold>agent-loop</Text>
+        <Text bold>supersprint</Text>
         <Text color={tone}> {fields.filter(Boolean).join(' · ')}</Text>
       </Text>
     )
@@ -200,9 +200,9 @@ export function band(el: ElementTable, s: Snapshot, maxRows: number) {
   return (
     <Box flexDirection="column">
       <Text wrap="truncate-end">
-        <Text bold>agent-loop</Text>
+        <Text bold>supersprint</Text>
         <Text color={tone}> {livenessLabel(s)}</Text>
-        <Text dimColor> · {elapsed(s)} · {phases} · /agent-loop-panel for more</Text>
+        <Text dimColor> · {elapsed(s)} · {phases} · /supersprint-panel for more</Text>
       </Text>
       {shown.map(t => ticketLine(el, t, s))}
       {shown.length < s.tickets.length && <Text dimColor>+{s.tickets.length - shown.length} more</Text>}
