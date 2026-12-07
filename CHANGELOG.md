@@ -46,6 +46,9 @@ One engine and four skills. Released together with the reworked panel.
   says how many files it touches. A running agent shows how
   long it has run; a waiting ticket, whom it waits for and since when; a failed agent call no
   longer shows as running.
+- A finished phase's bar is green and the phase a ticket is in now is blue. While nothing in
+  that phase has finished yet, its bar runs instead of sitting empty at 0/1, so a live run never
+  looks idle. A stopped run's bars stay still.
 - **The panel shows what each agent is doing.** Under each ticket, one row per running agent: its
   tool and model, how long it has run, its latest tool call (`Bash pytest -k runs`, `Edit
   runs.ts`) and how full its context is, read from the tail of its streamed log. Claude, Codex and

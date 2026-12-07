@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { EMPTY, escaped, opened } from './nav'
+import { phaseMark } from './views'
 
 const PANE = {
   plugin: 'agent-loop',
@@ -215,6 +216,15 @@ async function start($: any, on: any, change?: (f: Fixture) => void) {
 }
 
 const text = async (ui: any, query: RegExp) => (await ui.find({ type: 'Text', text: query }))?.text as string | undefined
+
+test('the phase a ticket is in is blue, and an empty one runs instead of sitting gray', () => {
+  const live = { liveness: 'running' as const, tickets: [{ phase: 'Build' as const }] }
+  expect(phaseMark({ name: 'Plan', done: 1, total: 1 }, live)).toEqual({ color: 'success', value: 1 })
+  expect(phaseMark({ name: 'Build', done: 0, total: 1 }, live)).toEqual({ color: 'suggestion' })
+  expect(phaseMark({ name: 'Build', done: 1, total: 2 }, live)).toEqual({ color: 'suggestion', value: 1 })
+  expect(phaseMark({ name: 'Review', done: 0, total: 1 }, live)).toEqual({ value: 0 })
+  expect(phaseMark({ name: 'Build', done: 0, total: 1 }, { liveness: 'stopped', tickets: live.tickets })).toEqual({ value: 0 })
+})
 
 test('the pane shows a bar per phase, the run progress, and each ticket with its strip', async ($, on) => {
   await start($, on)

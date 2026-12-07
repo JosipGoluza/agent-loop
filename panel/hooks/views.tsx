@@ -1,6 +1,6 @@
 import type { ElementTable, UiPressArgument } from 'claude-code'
 
-import type { AgentCall, BoardColumn, Detail, Factory, FeedLine, Finding, Liveness, Nav, NavItem, Place, RunningAgent, Snapshot, Step, TicketRow, Usage } from '../types'
+import type { AgentCall, BoardColumn, Detail, Factory, FeedLine, Finding, Liveness, Nav, NavItem, PhaseCount, Place, RunningAgent, Snapshot, Step, TicketRow, Usage } from '../types'
 
 import { agentKey, boardKey, keysFor, kindOf, PLACES, PROMPT_LINES, runKey, screen, shipKey, shown, ticketKey, top } from './nav'
 
@@ -235,6 +235,18 @@ function trail(el: ElementTable, s: Snapshot, nav: Nav) {
   )
 }
 
+// A finished phase is green. The phase a ticket is in right now is blue, and when nothing in it
+// has finished yet the bar runs, so an empty 0/1 does not look idle. A stopped run stays still.
+export function phaseMark(p: PhaseCount, s: { liveness: Liveness; tickets: { phase: TicketRow['phase'] }[] }): { color?: 'success' | 'suggestion'; value?: number } {
+  const isDone = p.total > 0 && p.done === p.total
+  const live = s.liveness === 'running' || s.liveness === 'quiet'
+  const isActive = !isDone && live && s.tickets.some(t => t.phase === p.name)
+  return {
+    ...(isDone ? { color: 'success' as const } : isActive ? { color: 'suggestion' as const } : {}),
+    ...(isActive && p.done === 0 ? {} : { value: p.done }),
+  }
+}
+
 function runScreen(el: ElementTable, s: Snapshot, v: PaneView) {
   const { Box, Text, Progress, Button } = el
   const { nav, act, cols } = v
@@ -246,8 +258,8 @@ function runScreen(el: ElementTable, s: Snapshot, v: PaneView) {
         <Box flexDirection="column" width={30} borderStyle="round" borderDimColor paddingX={1}>
           <Text bold>Phases</Text>
           {s.phases.map(p => {
-            const isDone = p.total > 0 && p.done === p.total
-            return <Progress label={p.name} value={p.done} max={p.total || 1} valueText={`${p.done}/${p.total}`} color={isDone ? 'success' : undefined} />
+            const mark = phaseMark(p, s)
+            return <Progress label={p.name} max={p.total || 1} valueText={`${p.done}/${p.total}`} {...mark} />
           })}
         </Box>
         <Box flexDirection="column" flexGrow={1} borderStyle="round" borderDimColor paddingX={1}>
@@ -490,7 +502,10 @@ function keyBar(el: ElementTable, s: Snapshot, v: PaneView) {
           {...(v.nav.filtering ? {} : { hotkey: k.hotkey })}
           plain
           dimColor
-          onPress={() => (run[k.id] ? run[k.id]() : v.act.run(k.id))}
+          onPress={() => {
+            const own = run[k.id]
+            return own ? own() : v.act.run(k.id)
+          }}
         />
       ))}
       {enter && <Text dimColor>{enter}</Text>}
